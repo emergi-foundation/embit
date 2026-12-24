@@ -31,6 +31,20 @@ backlog:
   labels:
   - embit
   - direct
+- id: EMBIT-R1
+  title: embit Ralph loop bootstrap (own board, env, units)
+  type: task
+  description: 'Direct work, 2026-12-24: loop root ~/Documents/loop-roots/embit (clone of origin, trunk main), Asana board ''Fleet Orchestrator — embit'' 1221827670019647 with the canonical sections, config/pm_sync.json + genesis.yaml committed, ~/.config/orch/embit.env (AUTONOMOUS_PROMOTE=0, AUTO_MERGE_ENABLED=0, MAX_INFLIGHT=1, REVIEW_PANEL=enforce, JAVA_HOME/ANDROID_HOME), drop-ins ready-only.conf + zz-review-panel.conf, helper .venv (ruff/pytest), claude-orchestration@embit + claude-pm-sync@embit enabled and active at 17:48 EST. Plan: ~/.claude/plans/replicated-discovering-stardust.md.'
+  acceptance_criteria:
+  - '`systemctl --user is-active claude-orchestration@embit claude-pm-sync@embit` prints active twice; every genesis card appears once on the board (pm-sync log ''Created Asana task … for EMBIT-*'')'
+  size: 1
+  state: done
+  blocked_by: []
+  depends_on: []
+  priority: 1
+  labels:
+  - embit
+  - direct
 - id: EMBIT-H5
   title: 'Make the unit suites green: fix the 13 quarantined tests and empty scripts/quarantined-tests.txt'
   type: task
@@ -40,7 +54,7 @@ backlog:
   - 'the shared test report lists all 12 formerly quarantined tests as passed (`./gradlew :shared:testDebugUnitTest` then inspect shared/build/test-results/testDebugUnitTest/*.xml: failures=0, none skipped)'
   - no test is deleted, @Ignore'd or weakened to pass; every production-code change is explained in the commit message as a bug fix or an intentional behaviour change with the test updated to the new contract
   size: 2
-  state: todo
+  state: in_progress
   blocked_by: []
   depends_on: []
   priority: 0
