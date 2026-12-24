@@ -25,3 +25,17 @@ keystore.properties
 # Build outputs
 *.apk
 *.aab
+
+# Build output of every module (androidApp/build, shared/build, webApp/build were tracked until 2026-12-24 — EMBIT-H2)
+build/
+.kotlin/
+
+# Ralph loop state (claude-orchestration@embit) — never commit
+data/
+.venv/
+__pycache__/
+*.pyc
+docs/project_notes/issues.md
+docs/project_notes/triage.json
+docs/project_notes/idea_review.md
+docs/project_notes/roadmap.md

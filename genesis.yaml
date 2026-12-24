@@ -1,0 +1,353 @@
+version: '1.0'
+project:
+  name: embit
+  description: 'embit — Kotlin Multiplatform Android battery app (eco.emergi.embit) being integrated into the emrgi stack: Firebase Auth + FCM only, everything else on the emrgi backend. Plan: ~/.claude/plans/replicated-discovering-stardust.md (approved 2026-12-24). Backend cards EMBIT-B* live in the emrgi repo / Fleet Orchestrator — emrgi board.'
+backlog:
+- id: EMBIT-H1
+  title: Headless toolchain check + verify.sh loop gate
+  type: task
+  description: scripts/check_env.sh (JDK ≥ 17, SDK platforms;android-35 + build-tools;34.0.0, licenses, google-services.json), root verify.sh running the shared + androidApp dev-flavor unit tests and the shared JaCoCo floor, Firebase Gradle plugins applied only when google-services.json exists, the two shared test compile errors fixed (direct work, 2026-12-24); 12 pre-existing shared test failures quarantined via scripts/quarantined-tests.txt (EMBIT-H5 empties it)
+  acceptance_criteria:
+  - done directly by the operator's assistant; see the commit on main
+  size: 1
+  state: done
+  blocked_by: []
+  depends_on: []
+  priority: 1
+  labels:
+  - embit
+  - direct
+- id: EMBIT-H2
+  title: Untrack build output, drop legacy app/, trunk main
+  type: task
+  description: 6,864 tracked files under androidApp/build and shared/build removed from the index, build/ + loop-state ignores added, legacy app/build.gradle.old and build.gradle.old removed, default branch renamed master → main, workflows retargeted (direct work, 2026-12-24)
+  acceptance_criteria:
+  - done directly by the operator's assistant; see the commit on main
+  size: 1
+  state: done
+  blocked_by: []
+  depends_on: []
+  priority: 1
+  labels:
+  - embit
+  - direct
+- id: EMBIT-H5
+  title: 'Make the unit suites green: fix the 13 quarantined tests and empty scripts/quarantined-tests.txt'
+  type: task
+  description: 'On 2026-12-24 the shared unit suite (139 tests) had 12 failures at v2.2.3 that pre-date the emrgi integration; they, plus one flaky androidApp test (AppStateManagerTest ''test sync only runs once per session'' — passes alone, fails in the full run: a real-dispatcher race around delay(100) inside runTest; make it deterministic with a TestDispatcher/advanceUntilIdle), are quarantined through scripts/quarantined-tests.txt (excluded from every Test task by shared/build.gradle.kts) so the loop gate is green. Observed: PredictBatteryLifeUseCaseTest ×8 — ''charging prediction with steady rate'' expected ~5 h got 1.11; ''discharging prediction with steady rate'' expected ~3 h got 8.0; ''high confidence with many data points'' HIGH vs MEDIUM; plus edge-case/low-confidence/heavy-usage/zero-rate cases — decide whether PredictBatteryLifeUseCase (rate units, sampling window, confidence thresholds) or the tests drifted and fix the real defect if there is one; SyncBatteryDataUseCaseTest ''should return success when sync is ready and user is authenticated'' (assertTrue at line 27/44 — registerDevice now returns Result<Unit>, the use case may not call it or the mock set-up is stale); AuthViewModelTest ''signInWithGoogle with existing user does not set isNewUser flag'' (AuthViewModelTest.kt:199-213); BatteryHistoryViewModelTest ''loadHistory with data shows Success state'' and ''Success state contains all expected data'' (''Should have data points'', lines 97/204). Remove each fixed test''s line from scripts/quarantined-tests.txt; the file ends with only its comment header. Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). `bash verify.sh` is the definition of done.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0 and `grep -vc ''^#'' scripts/quarantined-tests.txt` prints 0 (no quarantined tests remain)'
+  - 'the shared test report lists all 12 formerly quarantined tests as passed (`./gradlew :shared:testDebugUnitTest` then inspect shared/build/test-results/testDebugUnitTest/*.xml: failures=0, none skipped)'
+  - no test is deleted, @Ignore'd or weakened to pass; every production-code change is explained in the commit message as a bug fix or an intentional behaviour change with the test updated to the new contract
+  size: 2
+  state: todo
+  blocked_by: []
+  depends_on: []
+  priority: 0
+  labels:
+  - embit
+- id: EMBIT-A1
+  title: EmrgiApiClient (Ktor 3) + TokenStore + DeviceIdentity + ApiConfig
+  type: task
+  description: 'shared/src/commonMain/kotlin/eco/emergi/embit/data/emrgi/EmrgiApiClient.kt: Ktor 3 HttpClient with ContentNegotiation(json { ignoreUnknownKeys = true }), a bearer Auth plugin reading TokenStore, 401 → token cleared + an injectable signed-out signal, error mapping into a sealed EmrgiApiError (Unauthorized, RateLimited(retryAfterSeconds), FeatureOff for 404 on flagged routes, PayloadTooLarge 413, Conflict(409 body), Network, Server). expect/actual in shared/src/{commonMain,androidMain}/kotlin/eco/emergi/embit/platform/: TokenStore (EncryptedSharedPreferences; token flow; clear()), DeviceIdentity (UUIDv4 generated once and persisted — replaces Build.MODEL_DEVICE in SyncBatteryDataUseCase.kt and ANDROID_ID), ApiConfig (base URL supplied by androidApp from BuildConfig.API_BASE_URL through Koin). androidApp/build.gradle.kts flavors: dev https://dev.emrgi.coop (overridable via local.properties `embit.apiBaseUrl=`, e.g. http://10.0.2.2:8000 for the emulator), staging https://staging.emrgi.coop, production https://www.emrgi.coop. Koin module provides the client. No Firebase change in this card.
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0 and new MockEngine tests under shared/src/commonTest cover: Authorization: Bearer header taken from TokenStore; 401 → token cleared and signed-out signal fired; 429/413/409/404 mapped to the sealed error type'
+  - DeviceIdentity returns the same UUID across two instances (persisted) and SyncBatteryDataUseCase no longer references Build.MODEL_DEVICE or ANDROID_ID (`grep -rn 'MODEL_DEVICE\|ANDROID_ID' shared androidApp` returns nothing)
+  - BuildConfig.API_BASE_URL per flavor equals the emrgi hosts above and `grep -rn 'embit.eco' androidApp shared` returns nothing
+  - '`./gradlew :androidApp:assembleDevDebug` succeeds; no Firebase code path changed'
+  size: 2
+  state: todo
+  blocked_by: []
+  depends_on: []
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A3
+  title: 'SQLDelight schema v2: baseline 1.db, clientUuid, SyncState'
+  type: task
+  description: 'Generate the missing baseline shared/src/commonMain/sqldelight/databases/1.db with the sqldelight schema task configured in shared/build.gradle.kts (schemaOutputDirectory is already set; verifyMigrations=true) and commit it. Bump to schema version 2 via a migration file 1.sqm: ALTER TABLE BatteryReading ADD COLUMN clientUuid TEXT; CREATE UNIQUE INDEX on clientUuid; CREATE TABLE SyncState(key TEXT PRIMARY KEY NOT NULL, value TEXT) for device_id, last_upload_at, restore_cursor. Backfill existing rows with a generated UUID (AfterVersion callback or a documented one-time step on first open). Queries: inserts set clientUuid; getUnsyncedReadings returns it; markReadingsAsSynced takes a list of clientUuids; SyncState get/set queries.
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys.'
+  acceptance_criteria:
+  - '`./gradlew :shared:verifySqlDelightMigration` (or the migration verify task the plugin registers) and `bash verify.sh` exit 0; databases/1.db and the 1.sqm migration are committed'
+  - a migration test opens a v1 database (fixture built in-test from the v1 schema), applies the migration and asserts every BatteryReading row has a non-null unique clientUuid and SyncState exists
+  - BatteryReading.sq exposes clientUuid on reads and markReadingsAsSynced accepts clientUuids; the CLAUDE.md schema section documents v2
+  size: 2
+  state: todo
+  blocked_by: []
+  depends_on: []
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-H3
+  title: README + CLAUDE.md refresh; archive the root doc sprawl
+  type: task
+  description: 'README.md describes the KMP layout, flavors (dev/staging/production → emrgi hosts), `bash verify.sh`, the emrgi backend integration and the Firebase scope (Auth + FCM only); README_NEW.md folded in. CLAUDE.md''s schema and architecture sections match the code (BatteryReading.sq v2 if EMBIT-A3 has landed, else v1 and say so) and keep the 2026-12-24 loop section. Root *_COMPLETE.md, *_SUMMARY.md, FIREBASE_*.md, FIRESTORE_*.md, VPP_*.md, WATTTIME_*.md, WEB3_*.md, PHASE_*.md, SESSION_*.md, KMP_REFACTOR_PROGRESS.md, RELEASE_NOTES_*.md, PROJECT_SUMMARY.md, DR_MVP_IMPLEMENTATION.md, ANALYTICS.md, GRID_DATA_PROVIDERS.md move (git mv, nothing deleted) to docs/archive/ with a one-line index docs/archive/README.md.
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0 and `ls *.md | wc -l` at the repo root is ≤ 6 (README.md, CLAUDE.md, CHANGELOG.md, TODO.md, INSTALLATION.md, TESTING.md allowed)'
+  - 'README.md has sections: layout, flavors + emrgi hosts, verify.sh, backend integration, Firebase scope, release; README_NEW.md no longer exists'
+  - every moved document is reachable from docs/archive/README.md; `git log --diff-filter=D --name-only` for this change lists no *.md (moves only)
+  - CLAUDE.md schema section matches shared/src/commonMain/sqldelight/**/BatteryReading.sq
+  size: 2
+  state: todo
+  blocked_by: []
+  depends_on: []
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-H4
+  title: 'CI test gate: android-ci.yml runs verify.sh; JaCoCo XML; actionlint'
+  type: task
+  description: '.github/workflows/android-ci.yml on push and pull_request to main: JDK 17 temurin + Android SDK setup as in android-dev.yml, writes androidApp/google-services.json from the GOOGLE_SERVICES_JSON secret when it is set, runs `bash verify.sh` (tests + JaCoCo + hygiene) and `./gradlew :androidApp:assembleDevDebug`, uploads the APK; android-dev.yml''s build job gains `needs: test` or is folded into android-ci.yml. shared/build.gradle.kts jacocoTestReport enables the XML report so diff-cover can be switched on (DIFF_COVER_ENFORCE=1) later. scripts/lint_workflows.sh runs a pinned actionlint release binary (downloaded to .tools/, gitignored).
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0 locally and .github/workflows/android-ci.yml exists running `bash verify.sh` and `:androidApp:assembleDevDebug` on push/pull_request to main'
+  - '`grep -rn master .github/workflows` returns nothing'
+  - after `./gradlew :shared:jacocoTestReport` the XML report exists under shared/build/reports/jacoco/ (reports.xml.required = true)
+  - '`bash scripts/lint_workflows.sh` runs actionlint (pinned version) over every workflow and exits 0'
+  size: 1
+  state: todo
+  blocked_by: []
+  depends_on: []
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A2
+  title: Firebase phone + Google sign-in → emrgi exchange; local-only mode
+  type: task
+  description: 'Slim IAuthRepository to startPhoneVerification(phoneE164), confirmCode(code), signInWithGoogle(idToken), getIdToken(forceRefresh), observeAuthState(), signOut(), continueLocalOnly(). FirebaseAuthRepository keeps Firebase Auth for those. New EmrgiSessionRepository.exchange(idToken, deviceKey): POST /auth/firebase/exchange {id_token, kind: ''mobile'', device_key} → {token, expires_at} stored in TokenStore → AuthState.SignedIn; 403 {detail, join_url} → AuthState.NotAMember(joinUrl) rendered as a join screen (https://www.emrgi.coop/join) while the app continues local-only; 401 later → signed out. Delete SignUpScreen.kt, SignUpUseCase, SendPasswordResetUseCase, email/password and anonymous sign-in, and any /auth/mobile/magic-link usage. LocationPermissionScreen becomes a grid-region picker (no location permission requested). AuthViewModel and its tests updated.
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys. Backend dependency: EMBIT-B14 (POST /auth/firebase/exchange) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; MockEngine tests: exchange 200 → bearer stored + AuthState.SignedIn; 403 → AuthState.NotAMember(joinUrl) and no token stored; a later 401 → signed out'
+  - a test asserts that in local-only mode no HTTP request is made (a MockEngine handler that fails the test if invoked)
+  - SignUpScreen.kt, SignUpUseCase, SendPasswordResetUseCase and the anonymous sign-in path are deleted; `grep -rn 'ACCESS_FINE_LOCATION\|ACCESS_COARSE_LOCATION' androidApp/src shared/src` returns nothing
+  - '`./gradlew :androidApp:assembleDevDebug` succeeds'
+  size: 3
+  state: backlog
+  blocked_by:
+  - EMBIT-A1
+  depends_on:
+  - EMBIT-A1
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A4
+  title: EmrgiSyncRepository replaces Firestore sync; DataSyncWorker scheduled on sign-in
+  type: task
+  description: 'EmrgiSyncRepository implements ISyncRepository over the API: registerDevice → POST /api/v1/devices {device_key, platform, manufacturer, model, os_version, app_version} and stores the device id in SyncState; uploads → POST /api/v1/devices/{id}/readings in batches ≤ 500 items / ≤ 256 KB with items {client_uuid, recorded_at (ISO-8601 UTC), voltage_mv, current_ua, temperature_c, level_pct, state, charging_type} and no userId; response {accepted, duplicates, rejected[]} → markReadingsAsSynced for accepted + duplicates by client_uuid; 413 → split and retry; 429 → back off (Retry-After or 10 s) and end this run; 404 (embit_sync_v1 off) → no-op + log; restore via GET …/readings?since=&limit= with next_since persisted in SyncState; deleteAllSyncedData → DELETE /api/v1/me/embit-data. DataSyncWorker is enqueued as a unique periodic work request on sign-in from AppStateManager (constraints from sync settings), not only from the Settings toggle. Delete FirestoreSyncRepository.kt and swap the Koin binding.
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys. Backend dependency: EMBIT-B5 (readings ingest + restore) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; MockEngine tests: a 600-reading backlog uploads in two requests of ≤ 500 and marks accepted + duplicates synced; 413 → the batch is split and retried; 429 → no further requests in that run; 404 → nothing marked synced; restore pages until next_since is null and persists the cursor'
+  - the upload payload contains client_uuid and charging_type and no userId or email (serialization test)
+  - FirestoreSyncRepository.kt is deleted and PlatformModule.android.kt binds EmrgiSyncRepository (`grep -rn FirestoreSyncRepository shared androidApp` returns nothing)
+  - a test asserts DataSyncWorker is enqueued when AuthState becomes SignedIn (WorkManager test utilities or a seam around the enqueue call)
+  size: 3
+  state: backlog
+  blocked_by:
+  - EMBIT-A1
+  - EMBIT-A3
+  depends_on:
+  - EMBIT-A1
+  - EMBIT-A3
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A5
+  title: App settings, preferences and consent via GET/PUT /api/v1/me/app-settings
+  type: task
+  description: 'EmrgiAppSettingsRepository backs IUserPreferencesRepository, the sync settings, ParticipationSettings and AnalyticsConsent through GET/PUT /api/v1/me/app-settings {sync, preferences, vpp, analytics_consent, updated_at}; PUT sends the last-seen updated_at; 409 → refetch and merge (server wins for untouched keys, the just-edited field wins locally) then retry once; offline cache in SyncState so reads never block the UI; local-only mode keeps settings on-device only. Delete FirebaseUserPreferencesRepository.kt and swap the Koin binding.
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys. Backend dependency: EMBIT-B6 (/api/v1/me/app-settings) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; MockEngine tests: round-trip GET → edit → PUT; 409 → refetch-and-merge → second PUT succeeds with the merged document; offline (Network error) → cached values served'
+  - FirebaseUserPreferencesRepository.kt is deleted (`grep -rn FirebaseUserPreferencesRepository shared androidApp` returns nothing)
+  - a test asserts no HTTP request is made for settings in local-only mode
+  size: 2
+  state: backlog
+  blocked_by:
+  - EMBIT-A1
+  depends_on:
+  - EMBIT-A1
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A6
+  title: Battery health screen from server daily aggregates
+  type: task
+  description: 'BatteryHealthViewModel reads GET /api/v1/devices/{id}/health?days=30 when signed in (rows: day, readings_count, avg/min/max level, avg/max temp, charge_sessions, seconds charging/discharging, health_score, est_capacity_mah) and falls back to the existing local analysis in local-only mode or on network error. Delete HealthMetricsAggregationWorker.kt and the Firestore health / global-stats repository methods.
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys. Backend dependency: EMBIT-B7 (daily health aggregates) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; two ViewModel tests: signed-in → server rows rendered; local-only or network error → local analysis rendered'
+  - HealthMetricsAggregationWorker.kt is deleted and no interface still declares the Firestore health/global-stats methods (`grep -rn 'globalStats\|uploadHealthMetrics' shared androidApp` returns nothing)
+  size: 2
+  state: backlog
+  blocked_by:
+  - EMBIT-A4
+  depends_on:
+  - EMBIT-A4
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A7
+  title: Feature flags, analytics and Sentry replace Remote Config, Firebase Analytics and Crashlytics
+  type: task
+  description: 'EmrgiFeatureFlags: GET /api/v1/me/flags with a 15-minute TTL cache, defaults false, isEnabled(slug); replaces RemoteConfigManager.kt. EmrgiAnalytics: in-memory queue flushed in batches of ≤ 50 to POST /api/v1/events {name, ts, props}; consent-gated (zero requests without AnalyticsConsent.granted) and silent in local-only mode; event names from the plan (embit_app_open, embit_login_requested, embit_login_completed, embit_sync_completed, embit_vpp_event_shown, embit_vpp_event_participated); replaces AnalyticsManager.kt and VppAnalytics.kt. CrashReporter façade over io.sentry:sentry-android with a per-flavor DSN from BuildConfig (empty → disabled); replaces CrashlyticsManager.kt. Remove firebase-analytics, firebase-crashlytics, firebase-config dependencies and the Crashlytics Gradle plugin; delete di/AnalyticsModule.kt or rewire it.
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys. Backend dependency: EMBIT-B8 (/api/v1/me/flags + /api/v1/events) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; tests: flags cached within TTL (one request for two reads) and default false on error; analytics sends nothing without consent and nothing in local-only mode; batches of ≤ 50; CrashReporter is a no-op when the DSN is empty'
+  - RemoteConfigManager.kt, AnalyticsManager.kt, VppAnalytics.kt, CrashlyticsManager.kt are deleted; `grep -rn 'firebase.analytics\|firebase.crashlytics\|firebase.remoteconfig\|firebase-analytics\|firebase-crashlytics\|firebase-config' shared androidApp gradle` returns nothing
+  - '`./gradlew :androidApp:assembleDevDebug` succeeds without the Crashlytics plugin'
+  size: 3
+  state: backlog
+  blocked_by:
+  - EMBIT-A1
+  depends_on:
+  - EMBIT-A1
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A8
+  title: FCM token → PATCH /api/v1/devices/{id}
+  type: task
+  description: 'GridEventMessagingService.onNewToken hands the token to the sync/device repository which PATCHes /api/v1/devices/{id} {fcm_token}; when the device is not registered yet the token is cached in SyncState and sent with registerDevice. Remove IVppRepository.uploadFcmToken. Data-message parsing (type, event_id, region, priority, starts_at, ends_at, message) stays unchanged.
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys. Backend dependency: EMBIT-B10 (push transport; devices PATCH exists from B4) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; MockEngine test: onNewToken → one PATCH with fcm_token; without a device id → cached and sent on registerDevice'
+  - IVppRepository.uploadFcmToken no longer exists; existing GridEventMessagingService parsing tests still pass
+  size: 1
+  state: backlog
+  blocked_by:
+  - EMBIT-A4
+  depends_on:
+  - EMBIT-A4
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A9
+  title: VPP over the emrgi API behind embit_vpp_v1
+  type: task
+  description: 'EmrgiVppRepository implements IVppRepository over GET /api/v1/vpp/events?region=&status=, POST /api/v1/vpp/events/{id}/performance {device_id, baseline_w, measured_w, reduction_w, participated} and GET /api/v1/vpp/stats; the VPP entry point and VppScreen are hidden unless EmrgiFeatureFlags.isEnabled(''embit_vpp_v1''). Delete VppRepositoryImpl.kt (Firestore), firestore.rules, firestore.indexes.json and the firestore section of firebase.json; drop the firebase-firestore dependency if nothing else needs it.
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys. Backend dependency: EMBIT-B11 (/api/v1/vpp/*) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; MockEngine tests for the three routes and a ViewModel/UI-state test that the VPP entry is hidden when the flag is false and shown when true'
+  - VppRepositoryImpl.kt, firestore.rules and firestore.indexes.json are deleted; `grep -rn 'firebase.firestore\|firebase-firestore' shared androidApp gradle` returns nothing
+  size: 3
+  state: backlog
+  blocked_by:
+  - EMBIT-A7
+  - EMBIT-A8
+  depends_on:
+  - EMBIT-A7
+  - EMBIT-A8
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A10
+  title: 'Profile: feedback, delete my embit data, export'
+  type: task
+  description: 'ProfileScreen gains Feedback (POST /api/v1/feedback {message, category}), ''Delete my embit data'' (confirmation → DELETE /api/v1/me/embit-data → local database cleared → sign out) and ''Export my data'' (GET /api/v1/me/embit-data/export → JSON handed to the Android share sheet). Delete the Firestore feedback implementation. Play policy requires the in-app deletion path.
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys. Backend dependency: EMBIT-B12 (self-service endpoints) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; MockEngine tests: feedback POST body; delete → DELETE called, local rows gone (SQLDelight in-memory driver), AuthState signed out; export → share intent with a JSON payload'
+  - the Firestore feedback implementation is deleted (`grep -rn 'feedback' shared/src/androidMain | grep -i firestore` returns nothing)
+  size: 2
+  state: backlog
+  blocked_by:
+  - EMBIT-A2
+  depends_on:
+  - EMBIT-A2
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A11
+  title: Firebase scope-down (Auth + FCM only) and version 3.0.0
+  type: task
+  description: 'Remove every remaining Firestore/Analytics/Crashlytics/Remote Config reference and dependency; keep firebase-bom, firebase-auth, firebase-messaging and the google-services plugin. versionCode 30, versionName 3.0.0. CHANGELOG.md 3.0.0 entry: identity on Firebase + emrgi exchange, Firestore → emrgi Postgres (fresh start, no migration), FCM kept, Sentry, removed features (sign-up, password reset, location permission), data deletion/export.
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys.'
+  acceptance_criteria:
+  - '`./gradlew :androidApp:assembleStagingRelease` succeeds with signing from keystore.properties or KEYSTORE_* env and `bash verify.sh` exits 0'
+  - '`grep -rn ''com.google.firebase'' shared androidApp gradle/libs.versions.toml` matches only firebase-bom, firebase-auth and firebase-messaging entries'
+  - androidApp/build.gradle.kts has versionCode = 30 and versionName = "3.0.0"; CHANGELOG.md has the 3.0.0 entry
+  size: 1
+  state: backlog
+  blocked_by:
+  - EMBIT-A2
+  - EMBIT-A4
+  - EMBIT-A5
+  - EMBIT-A7
+  - EMBIT-A9
+  - EMBIT-A10
+  depends_on:
+  - EMBIT-A2
+  - EMBIT-A4
+  - EMBIT-A5
+  - EMBIT-A7
+  - EMBIT-A9
+  - EMBIT-A10
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-R2
+  title: 'Play publishing pipeline: Gradle Play Publisher + release workflow'
+  type: task
+  description: 'Add com.github.triplet.play to androidApp: track ''internal'', defaultToAppBundles true, serviceAccountCredentials from the PLAY_SERVICE_ACCOUNT_JSON_PATH env var, configured so every other Gradle task works without credentials. .github/workflows/android-release.yml triggers on tags v3.* : builds bundleProductionRelease with the KEYSTORE_BASE64/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD secrets, then publishProductionReleaseBundle to the internal track when PLAY_SERVICE_ACCOUNT_JSON is set (step skipped with a notice otherwise). Keep android-qa.yml (Firebase App Distribution) until the internal track is proven. Update RELEASE_WORKFLOW.md / README release section. The Play Console app, the service account and the secrets themselves are operator steps (EMBIT-R3).
+
+
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys.'
+  acceptance_criteria:
+  - '`./gradlew :androidApp:tasks --all | grep publishProductionReleaseBundle` matches and `./gradlew :androidApp:help` works without any Play credentials; `bash verify.sh` exits 0'
+  - '`bash scripts/lint_workflows.sh` passes; android-release.yml triggers on v3.* tags, builds bundleProductionRelease and publishes to internal only when the secret is present'
+  - README/RELEASE_WORKFLOW.md document the tag → internal track flow and the operator-side prerequisites
+  size: 2
+  state: backlog
+  blocked_by:
+  - EMBIT-A11
+  - EMBIT-H4
+  depends_on:
+  - EMBIT-A11
+  - EMBIT-H4
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-R3
+  title: 'Operator: Play Console app, Firebase console providers, release secrets, first internal release'
+  type: task
+  description: 'OPERATOR card, not for the loop. Play Console: create the app for eco.emergi.embit (Gradle Play Publisher cannot create apps), upload the first AAB by hand, create the ''Release manager'' service account and store its JSON as the PLAY_SERVICE_ACCOUNT_JSON GitHub secret, add internal testers, store listing, data-safety form (device identifiers; app activity = battery telemetry; no location; encrypted in transit; deletion available in-app + https://www.emrgi.coop/embit/delete-account), privacy URL https://www.emrgi.coop/privacy. Firebase console: enable the Phone and Google sign-in providers, authorized domains emrgi.coop / staging.emrgi.coop / dev.emrgi.coop, release-key SHA-1/SHA-256, Play Integrity for phone auth; download the FCM service-account JSON for EMBIT-R4. Decide which GitHub repo publishes: the public origin emergi-foundation/embit only has DEBUG_KEYSTORE_BASE64 + GOOGLE_SERVICES_JSON; the private mirror ScheierVentures/embit holds KEYSTORE_*, FIREBASE_APP_ID, FIREBASE_SERVICE_CREDENTIALS — copy the release secrets to whichever repo runs android-release.yml. Then tag v3.0.0 and confirm it lands on the internal track. Plan: ~/.claude/plans/replicated-discovering-stardust.md (2026-12-24).'
+  acceptance_criteria:
+  - the Play app exists with a first manual AAB; PLAY_SERVICE_ACCOUNT_JSON, SENTRY_DSN_*, SENTRY_AUTH_TOKEN secrets set on the publishing repo; Firebase phone + Google providers on with authorized domains and release SHA fingerprints; data-safety form and privacy/deletion URLs set; tag v3.0.0 published to the internal track
+  size: 1
+  state: backlog
+  blocked_by:
+  - EMBIT-R2
+  depends_on:
+  - EMBIT-R2
+  priority: 1
+  labels:
+  - embit
+  - operator

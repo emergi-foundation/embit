@@ -504,5 +504,7 @@ class AuthViewModelTest {
         override suspend fun updateOptimalChargingEnabled(enabled: Boolean): Result<Unit> = Result.success(Unit)
 
         override suspend fun updateTheme(theme: String): Result<Unit> = Result.success(Unit)
+
+        override suspend fun updateHighContrastMode(enabled: Boolean): Result<Unit> = Result.success(Unit)
     }
 }

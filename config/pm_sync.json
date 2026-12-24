@@ -1,0 +1,19 @@
+{
+  "_comment": [
+    "embit: dedicated 'Fleet Orchestrator — embit' board (gid 1221827670019647) mirrors",
+    "/home/ess/Documents/loop-roots/embit/genesis.yaml via claude-pm-sync@embit (2026-12-24).",
+    "command_loop:true — the board is the source of truth. Backend cards (EMBIT-B*) live on",
+    "Fleet Orchestrator — emrgi (1218473457580840). Plan: ~/.claude/plans/replicated-discovering-stardust.md"
+  ],
+  "adapters": [
+    {
+      "type": "asana",
+      "enabled": true,
+      "command_loop": true,
+      "token": "${ASANA_TOKEN}",
+      "project_gid": "1221827670019647",
+      "tag_gid": "",
+      "repo_tag_gid": ""
+    }
+  ]
+}

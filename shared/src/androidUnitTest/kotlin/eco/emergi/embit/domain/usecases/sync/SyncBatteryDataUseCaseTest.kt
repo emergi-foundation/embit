@@ -41,7 +41,7 @@ class SyncBatteryDataUseCaseTest {
 
         coEvery { mockSyncRepository.isReadyToSync() } returns true
         coEvery { mockAuthRepository.getCurrentUser() } returns testUser
-        coEvery { mockSyncRepository.registerDevice(any()) } returns Unit
+        coEvery { mockSyncRepository.registerDevice(any()) } returns Result.success(Unit)
 
         // When: Invoking sync
         val result = useCase()

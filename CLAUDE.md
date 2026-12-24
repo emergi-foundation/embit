@@ -14,6 +14,23 @@ This file provides guidance to Claude Code when working with code in this reposi
 **Min SDK**: Android 24 (Android 7.0)
 **Target SDK**: Android 35
 
+## Ralph loop + emrgi integration (2026-12-24)
+
+embit is being integrated into the emrgi stack. Firebase stays only for **Auth and Cloud Messaging**;
+Firestore, Analytics, Remote Config and Crashlytics are replaced by the emrgi backend
+(`https://{dev,staging,www}.emrgi.coop`: `/auth/firebase/exchange`, `/api/v1/devices…`, `/api/v1/me/*`,
+`/api/v1/vpp/*`), emrgi feature flags/events and Sentry. Plan + API contract:
+`~/.claude/plans/replicated-discovering-stardust.md`. Cards: `genesis.yaml`, mirrored to the Asana board
+"Fleet Orchestrator — embit"; backend cards (EMBIT-B*) live in the emrgi repo.
+
+- Definition of done: `bash verify.sh` exits 0 (hygiene, toolchain, `:shared:testDebugUnitTest`,
+  `:androidApp:testDevDebugUnitTest`, `:shared:jacocoTestCoverageVerification` ≥ 0.60). `--full` adds the dev APK.
+- Build against the backend **contract** with Ktor `MockEngine`; never call a live server from tests.
+- Never commit `google-services.json`, keystores, `local.properties`, API keys, or anything under `build/`.
+- Keep the Koin (shared) / Hilt (androidApp) boundary described below; swap implementations in
+  `shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt`.
+- The sections below describe the app as of v2.2.3; card EMBIT-H3 refreshes them.
+
 ## Project Structure
 
 ```
