@@ -1,63 +1,111 @@
-# Embit
-Embit is for the environmentally conscious smartphone user. It gets users thinking about how much 
-energy their phone really uses, and from where that energy is sourced. Embit strives to be a first 
-step in our homes' meterless future, where devices self-track and self-report their power 
-consumption.
-# Getting Started
-This project requires Android Studio to run and deploy the app. If you do not have an Android Device
-some functionality can be emulated using a virtual device.
+# Embit — Battery Monitoring & Energy Tracking
 
-### Installation
-1. Clone the repository to your local machine.
-2. Open Android Studio and select to 'Open an Existing Project'
-3. Select your local clone of Embit to open it.
-4. Download a Virtual Device or connect an Android device using at least API level 21.
-5. Select the app in the build configurations and click run to deploy.
+Embit is a Kotlin Multiplatform (KMP) Android app for the environmentally conscious smartphone
+user. It tracks battery health in real time, analyzes usage patterns, and gives personalized
+charging recommendations, with the goal of extending battery longevity and reducing the energy
+footprint of personal devices.
 
-# Testing
-To run the test suite, launch a virtual device or connect an android device. In Android Studio,
-select the test suite that you want to run within the androidTest directory. Then, right click and 
-select the Run 'exampleTest' option. Additional tests can be added to the existing test suite or 
-within the androidTest directory.
+**Package**: `eco.emergi.embit` · **Min SDK**: 24 (Android 7.0) · **Target SDK**: 35
 
-# Deployment
-Embit is currently under development and no final build has been published on an app store. To run 
-the app, connect an Android device or set up a virtual device with API level 21 or higher in Android
-Studio. Cloning the repository and running the app from Android Studio will give the most recent 
-version of the app with all of the completed features included.
+## Layout
 
-Future development through feature branches is an option for development. In that case, select the 
-feature branch that you want to deploy and repeat the steps above.
+```
+embit/
+├── shared/                          # Kotlin Multiplatform shared code
+│   ├── src/commonMain/
+│   │   ├── kotlin/eco/emergi/embit/
+│   │   │   ├── domain/             # Models, repository interfaces, use cases
+│   │   │   ├── data/               # Repository implementations, emrgi API client
+│   │   │   └── presentation/       # ViewModels with StateFlow
+│   │   └── sqldelight/             # SQLDelight database schema (BatteryReading.sq)
+│   └── src/androidMain/            # Android expect/actual: DB driver, battery monitor,
+│                                    #   TokenStore, DeviceIdentity, Koin PlatformModule
+├── androidApp/                      # Android application (Compose UI, Hilt, WorkManager)
+├── docs/archive/                    # Superseded planning/progress docs (see docs/archive/README.md)
+└── app/                             # Legacy pre-KMP Android app (deprecated)
+```
 
-# Technologies Used
-The primary logic of the app relies on Android Intents which broadcast events such as battery or 
-charging status changes. The data is stores in a persistent Room library and occasionally sent to 
-the Embit database for integration into the Embit clean energy ecosystem. 
+See [`CLAUDE.md`](CLAUDE.md) for the full Clean Architecture breakdown (domain/data/presentation
+layers) and the Koin (shared) / Hilt (androidApp) dependency-injection boundary.
 
-The website associated with the project development, [https://jacobasmith.github.io/embit/] uses
-the Bulma CSS framework. 
+## Flavors and emrgi hosts
 
-# Contributing
-If you are interested in contributing to the project, either submit a pull request or request access
-to the repo. If creating a new feature, use a separate development branch and do a pull request into
-the main branch. For more information on the project and why you might want to contribute, see our
-project website: [https://jacobasmith.github.io/embit/].
+The Android app builds three `environment` product flavors, each pointed at a different emrgi
+backend host (`androidApp/build.gradle.kts`):
 
-# Authors
-This app and website were created by three UNC Chapel Hill undergraduates for our Comp 523, Software
-Engineering laboratory project. Our team members include: 
-Jacob A. Smith [JacobASmith]("https://github.com/JacobASmith")
-Prabhath Kotha [prabhathkotha]("https://github.com/prabhathkotha")
-Raj Gandecha [rgandecha]("https://github.com/rgandecha")
+| Flavor | `API_BASE_URL` | Purpose |
+|--------|-----------------|---------|
+| `dev` | `https://dev.emrgi.coop` (override with `embit.apiBaseUrl` in `local.properties`) | Local development |
+| `staging` | `https://staging.emrgi.coop` | Pre-production / QA |
+| `production` | `https://www.emrgi.coop` | Public release |
 
-# License
-To be determined.
+```bash
+./gradlew :androidApp:assembleDevDebug        # dev flavor, debug build
+./gradlew :androidApp:assembleStagingDebug    # staging flavor
+./gradlew :androidApp:assembleProductionRelease
+```
 
-# Acknowledgements
-We would like to give a special thanks to our mentor, Jaime Vega, for keeping us on track and offering
-his wisdom when we get stuck. We also want to thank Eric Scheier, who without his vision we would 
-not be making this app. And, last but not least, we would like to thank our professor, Dr. Jeff 
-Terrell, for giving us the opportunity to create real software and work on a meaningful project. 
-Thank you all! 
+## `verify.sh`
 
- 
+`bash verify.sh` is the definition of done for every change:
+
+```bash
+bash verify.sh          # hygiene + toolchain checks, shared & androidApp (dev) unit tests,
+                         #   :shared:jacocoTestCoverageVerification (>= 0.60)
+bash verify.sh --full   # ...plus the dev debug APK (:androidApp:assembleDevDebug)
+```
+
+It checks that no `build/` output or secrets (`google-services.json`, `keystore.properties`,
+`local.properties`) are tracked, validates the local JDK/Android SDK toolchain
+(`scripts/check_env.sh`), then runs `:shared:testDebugUnitTest`,
+`:androidApp:testDevDebugUnitTest`, and the shared-module JaCoCo coverage gate via Gradle without
+a daemon.
+
+## Backend integration (emrgi)
+
+Embit is being integrated into the [emrgi](https://emrgi.coop) stack. The shared module talks to
+the emrgi backend over HTTPS/JSON using Ktor 3 + kotlinx-serialization
+(`shared/src/commonMain/kotlin/eco/emergi/embit/data/emrgi/EmrgiApiClient.kt`), with
+platform-specific `TokenStore` and `DeviceIdentity` implementations in `androidMain`. The contract
+— `/auth/firebase/exchange`, `/api/v1/devices…`, `/api/v1/me/*`, `/api/v1/vpp/*` — is tracked by
+the `EMBIT-B*` cards on the emrgi board and the integration plan
+(`~/.claude/plans/replicated-discovering-stardust.md`); tests exercise it with Ktor's
+`MockEngine`, never a live server (`EmrgiApiClientTest.kt`).
+
+This is a migration in progress: the current Koin bindings in
+`shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt` still route sync,
+preferences, feedback, analytics, and VPP data through Firestore. Each repository is swapped to
+its emrgi-backed implementation behind that same binding as the corresponding `EMBIT-B*`/`EMBIT-A*`
+card lands — see the "Ralph loop + emrgi integration" section of `CLAUDE.md`.
+
+## Firebase scope
+
+Firebase is being scoped down to **Auth and Cloud Messaging only**. Firestore, Analytics, Remote
+Config, and Crashlytics are being replaced by the emrgi backend, emrgi feature flags/events, and
+Sentry, respectively. `androidApp/google-services.json` is gitignored and never committed; the
+Firebase Gradle plugins (`google-services`, `firebase-crashlytics`) are skipped at build time when
+it is absent, so the shared module and its unit tests never require it.
+
+## Release
+
+The Android app is versioned in `androidApp/build.gradle.kts` (`versionCode` / `versionName`) and
+changes are tracked in [`CHANGELOG.md`](CHANGELOG.md) following [Keep a
+Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic
+Versioning](https://semver.org/spec/v2.0.0.html). `bash verify.sh --full` builds the `dev` debug
+APK for local/manual testing; release builds use the `production` flavor with the signing
+configuration in `androidApp/build.gradle.kts` (keystore supplied via `keystore.properties` or
+`KEYSTORE_*` environment variables — never committed). See `docs/archive/RELEASE_WORKFLOW.md` for
+the historical (pre-emrgi) release process this is evolving from.
+
+## Contributing
+
+Fork or branch, open a pull request against `auto-save/master`, and make sure `bash verify.sh`
+passes. See [`INSTALLATION.md`](INSTALLATION.md) for setup and [`TESTING.md`](TESTING.md) for the
+testing strategy.
+
+## Acknowledgements
+
+Embit's original Android app and website were built by Jacob A. Smith, Prabhath Kotha, and Raj
+Gandecha as a UNC Chapel Hill Comp 523 Software Engineering project, mentored by Jaime Vega and
+advised by Dr. Jeff Terrell, with project vision from Eric Scheier. See `docs/archive/` for the
+history of the v2.0 Kotlin Multiplatform rewrite.

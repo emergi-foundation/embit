@@ -6,7 +6,7 @@ This file provides guidance to Claude Code when working with code in this reposi
 
 **Embit** is a modern Kotlin Multiplatform (KMP) battery monitoring application that tracks smartphone battery health and provides intelligent recommendations to optimize battery longevity. The app is built with Clean Architecture principles and uses Compose Multiplatform for UI.
 
-**Current Status**: Version 2.0.0 - Complete KMP rewrite from legacy Android-only app
+**Current Status**: Version 2.2.3 - KMP rewrite complete; emrgi backend integration in progress (see "Ralph loop + emrgi integration" below)
 
 **Package**: `eco.emergi.embit`
 **Platform Support**: Android (implemented), Web (planned), iOS (future)
@@ -271,20 +271,12 @@ appStateManager = AppStateManager(
 - `PredictBatteryLifeUseCase.kt:19`
 - `GenerateChargingRecommendationsUseCase.kt:18`
 
-### 4. Data Migration System
+### 4. Room → SQLDelight Migration (completed, code removed)
 
-**Room → SQLDelight Migration**:
-- Automatic detection of legacy database
-- Smart data transformation with unit conversions
-- Battery percentage estimation from voltage
-- State derivation from amperage
-- Beautiful migration UI with progress states
-- One-time process with state tracking
-
-**Code Reference**:
-- `DataMigrationManager.kt:17`
-- `MigrationScreen.kt:18`
-- `MIGRATION.md` (comprehensive guide)
+The one-time Room → SQLDelight migration (`DataMigrationManager`, `MigrationScreen`) that shipped
+with the v2.0 KMP rewrite has run its course and the code has since been removed; `androidApp/`
+no longer carries a `migration/` package. See `docs/archive/` for the historical migration
+documents from that rewrite.
 
 ## Technology Stack
 
@@ -321,33 +313,47 @@ appStateManager = AppStateManager(
 
 ## Database Schema
 
+Schema v1 (current). `shared/src/commonMain/sqldelight/eco/emergi/embit/data/local/BatteryReading.sq`
+has no versioned migration files yet (`verifyMigrations` is not configured) — this is the only
+schema that has ever shipped. **Schema v2** (`EMBIT-A3`: a migration baseline plus `clientUuid` and
+a `SyncState` column for the emrgi sync protocol) has not landed on this branch; update this
+section when it does.
+
 ### BatteryReading Table
 
 ```sql
 CREATE TABLE IF NOT EXISTS BatteryReading (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
     timestamp INTEGER NOT NULL,                    -- Epoch milliseconds
-    voltageMillivolts INTEGER NOT NULL,           -- mV
-    amperageMicroamps INTEGER NOT NULL,           -- μA
-    temperatureCelsius REAL,                      -- °C (nullable)
-    batteryPercentage INTEGER NOT NULL,           -- 0-100
-    batteryState TEXT NOT NULL,                   -- Charging/Discharging/etc.
-    isCharging INTEGER NOT NULL DEFAULT 0         -- Boolean (0/1)
+    voltageMillivolts INTEGER NOT NULL,            -- mV
+    amperageMicroamps INTEGER NOT NULL,            -- μA
+    temperatureCelsius REAL,                       -- °C (nullable)
+    batteryPercentage INTEGER NOT NULL,             -- 0-100
+    batteryState TEXT NOT NULL,                     -- Charging/Discharging/Full/NotCharging/Unknown
+    chargingType TEXT,                              -- nullable; charger type when charging
+    syncedAt INTEGER                                -- nullable epoch millis; null = not yet synced
 );
 
 -- Indexes for performance
-CREATE INDEX IF NOT EXISTS idx_timestamp ON BatteryReading(timestamp);
-CREATE INDEX IF NOT EXISTS idx_charging_timestamp ON BatteryReading(isCharging, timestamp);
-CREATE INDEX IF NOT EXISTS idx_state_timestamp ON BatteryReading(batteryState, timestamp);
+CREATE INDEX IF NOT EXISTS idx_battery_reading_timestamp ON BatteryReading(timestamp);
+CREATE INDEX IF NOT EXISTS idx_battery_reading_state ON BatteryReading(batteryState);
+CREATE INDEX IF NOT EXISTS idx_battery_reading_synced ON BatteryReading(syncedAt);
 ```
+
+Note: `isCharging` is not a column — charging state is derived from `batteryState` (queries match
+it with `batteryState LIKE 'Charging%'`, see `getChargeCount`).
 
 ### Key Queries
 
-**Get by time range**: `getBatteryReadingsByTimeRange(startTime, endTime)`
-**Get recent**: `getRecentBatteryReadings(limit)`
-**Statistics**: `calculateAverages(startTime, endTime)`
-**Peak power**: `getPeakPowerDrawReading(startTime, endTime)`
-**Temperature stats**: `getTemperatureStats(startTime, endTime)`
+**Insert**: `insertReading(...)`
+**Latest**: `getLatestReading()`
+**Range (limited / unlimited)**: `getReadingsInRange(startTime, endTime, limit)` / `getAllReadingsInRange(startTime, endTime)`
+**Counts**: `getReadingCount()` / `getReadingCountInRange(startTime, endTime)`
+**Delete**: `deleteReadingsOlderThan(before)` / `deleteAllReadings()`
+**Statistics**: `getStatistics(startTime, endTime)` — count/avg/max/min voltage, amperage, temperature, percentage
+**Charge count**: `getChargeCount(startTime, endTime)` — readings where `batteryState LIKE 'Charging%'`
+**Charting**: `getReadingsByInterval(startTime, endTime, intervalSeconds)` / `getAveragePowerByInterval(...)` / `getStateDurations(startTime, endTime, sampleInterval)`
+**Sync**: `getUnsyncedReadings(limit)` / `getUnsyncedReadingsCount()` / `markReadingsAsSynced(syncTimestamp, readingIds)`
 
 ## Development Guidelines
 
@@ -499,8 +505,8 @@ CREATE INDEX IF NOT EXISTS idx_state_timestamp ON BatteryReading(batteryState, t
 - [Material 3](https://m3.material.io/)
 
 **Internal Docs**:
-- `MIGRATION.md` - Data migration guide
-- `README.md` - Project overview
+- `README.md` - Project overview, flavors, verify.sh, backend integration, Firebase scope
+- `docs/archive/` - Superseded planning/progress docs from the Firebase-only v2.0-v2.2 development
 
 **Code References**:
 - Architecture: `shared/src/commonMain/kotlin/`
@@ -515,4 +521,4 @@ CREATE INDEX IF NOT EXISTS idx_state_timestamp ON BatteryReading(batteryState, t
 
 ---
 
-Last updated: 2025-10-22 - Version 2.0.0 KMP Rewrite
+Last updated: 2026-12-25 - Version 2.2.3, EMBIT-H3 README/CLAUDE.md refresh
