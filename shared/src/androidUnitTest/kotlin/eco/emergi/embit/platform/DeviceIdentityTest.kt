@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import io.mockk.every
 import io.mockk.mockk
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -73,5 +75,31 @@ class DeviceIdentityTest {
         val second = DeviceIdentity(context).getOrCreateDeviceId()
 
         assertEquals(first, second)
+    }
+
+    @Test
+    fun `concurrent getOrCreateDeviceId calls from separate instances converge on one id`() {
+        val fakePrefs = FakeSharedPreferences()
+        val context = mockk<Context> {
+            every { getSharedPreferences(any(), any()) } returns fakePrefs
+        }
+
+        val threadCount = 16
+        val startLatch = CountDownLatch(1)
+        val doneLatch = CountDownLatch(threadCount)
+        val results = Collections.synchronizedList(mutableListOf<String>())
+
+        repeat(threadCount) {
+            Thread {
+                startLatch.await()
+                results.add(DeviceIdentity(context).getOrCreateDeviceId())
+                doneLatch.countDown()
+            }.start()
+        }
+        startLatch.countDown()
+        doneLatch.await()
+
+        assertEquals(threadCount, results.size)
+        assertEquals(1, results.toSet().size)
     }
 }

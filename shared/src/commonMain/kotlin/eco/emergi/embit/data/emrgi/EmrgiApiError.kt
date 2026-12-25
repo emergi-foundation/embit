@@ -13,6 +13,9 @@ sealed class EmrgiApiError : Exception() {
     /** 404 on a feature-flagged route: the backend feature is off for this account. */
     data object FeatureOff : EmrgiApiError()
 
+    /** 404 on a route that is not feature-flagged: the resource itself does not exist. */
+    data object NotFound : EmrgiApiError()
+
     /** 413: the request body exceeded the backend's size limit. */
     data object PayloadTooLarge : EmrgiApiError()
 

@@ -7,6 +7,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
@@ -16,6 +17,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 @Serializable
 private data class ApiOk(val ok: Boolean = true)
@@ -124,5 +126,55 @@ class EmrgiApiClientTest {
         val result = client.get<ApiOk>("/api/v1/vpp/events")
 
         assertIs<EmrgiApiError.FeatureOff>(result.exceptionOrNull())
+    }
+
+    @Test
+    fun `404 on an unflagged route maps to NotFound`() = runTest {
+        val engine = MockEngine { respond(content = "", status = HttpStatusCode.NotFound) }
+        val client = EmrgiApiClient(apiConfig, FakeTokenStore("token"), SignedOutSignal(), engine)
+
+        val result = client.get<ApiOk>("/api/v1/devices/999")
+
+        assertIs<EmrgiApiError.NotFound>(result.exceptionOrNull())
+    }
+
+    @Test
+    fun `a cancelled call rethrows CancellationException instead of wrapping it`() = runTest {
+        val engine = MockEngine { throw CancellationException("cancelled") }
+        val client = EmrgiApiClient(apiConfig, FakeTokenStore(null), SignedOutSignal(), engine)
+
+        try {
+            client.get<ApiOk>("/api/v1/me")
+            fail("expected CancellationException to propagate")
+        } catch (e: CancellationException) {
+            // expected: structured concurrency is intact
+        }
+    }
+
+    @Test
+    fun `token changes are never sent stale - save, save again, then clear`() = runTest {
+        val tokenStore = FakeTokenStore(initialToken = null)
+        var capturedAuthHeader: String? = null
+        val engine = MockEngine { request ->
+            capturedAuthHeader = request.headers[HttpHeaders.Authorization]
+            respond(
+                content = """{"ok":true}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json")
+            )
+        }
+        val client = EmrgiApiClient(apiConfig, tokenStore, SignedOutSignal(), engine)
+
+        tokenStore.saveToken("tokenA")
+        client.get<ApiOk>("/api/v1/me")
+        assertEquals("Bearer tokenA", capturedAuthHeader)
+
+        tokenStore.saveToken("tokenB")
+        client.get<ApiOk>("/api/v1/me")
+        assertEquals("Bearer tokenB", capturedAuthHeader)
+
+        tokenStore.clear()
+        client.get<ApiOk>("/api/v1/me")
+        assertNull(capturedAuthHeader)
     }
 }
