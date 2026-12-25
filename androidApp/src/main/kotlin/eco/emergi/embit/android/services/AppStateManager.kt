@@ -2,7 +2,9 @@ package eco.emergi.embit.android.services
 
 import android.content.Context
 import android.util.Log
+import eco.emergi.embit.domain.models.SyncSettings
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
+import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
 import eco.emergi.embit.platform.TokenStore
 import kotlinx.coroutines.CoroutineDispatcher
@@ -15,33 +17,24 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
- * Manages app-wide state initialization and automatic background tasks.
+ * Manages app-level state transitions driven by the emrgi session.
  *
- * Responsibilities:
- * - Automatic data sync for emrgi members on app launch
- * - Background data synchronization
- *
- * WARNING: This class depends on Koin dependencies (TokenStore, BidirectionalSyncUseCase),
- * which Hilt's graph cannot resolve. It is intentionally NOT @Inject-constructed: Hilt would either
- * fail to resolve the Koin-only parameter types, or - if those were separately bound - collide with
- * the manual [eco.emergi.embit.android.di.AppModule.provideAppStateManager] binding as a duplicate
- * binding for this type. Construct it directly after Koin's startKoin() instead (see
- * EmbitApplication.onCreate()).
- *
- * Gated on [TokenStore.tokenFlow] - i.e. on a successful `/auth/firebase/exchange` - rather than
- * on Firebase auth state: a Firebase-authenticated user who isn't (yet, or ever) an emrgi member
- * stores no bearer, so automatic sync (which uploads/downloads readings over HTTP) correctly never
- * runs for them while the app stays local-only.
- *
- * [dispatcher] defaults to [Dispatchers.IO] in production; tests pass a [kotlinx.coroutines.test.TestDispatcher]
- * so the background sync launched from [initialize] can be driven deterministically with advanceUntilIdle()
- * instead of racing a real dispatcher against a wall-clock delay.
+ * Automatic sync is keyed on the emrgi bearer in [TokenStore] (i.e. a successful
+ * `/auth/firebase/exchange`), never on Firebase authentication alone: a Firebase user
+ * whose exchange was rejected (403, not a member) or never ran must not trigger a
+ * readings request (EMBIT-A2). Once a bearer is present, the periodic [DataSyncWorker]
+ * is scheduled from the member's own sync settings and one bidirectional sync runs
+ * immediately (EMBIT-A4). Clearing the bearer (sign-out / 401) re-arms both for the
+ * next sign-in.
  */
 class AppStateManager(
     private val context: Context,
     private val tokenStore: TokenStore,
     private val bidirectionalSyncUseCase: BidirectionalSyncUseCase,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val getSyncSettingsUseCase: GetSyncSettingsUseCase,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val scheduleDataSync: (Context, SyncSettings) -> Unit =
+        { ctx, settings -> DataSyncScheduler.schedulePeriodicSync(ctx, settings) }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val TAG = "AppStateManager"
@@ -49,13 +42,10 @@ class AppStateManager(
     private var hasInitializedSync = false
 
     /**
-     * Initialize app state management.
-     * Call this from Application.onCreate()
+     * Start observing the emrgi session. Call once from Application.onCreate().
      */
     fun initialize() {
         Log.d(TAG, "Initializing app state manager")
-
-        // Monitor the emrgi bearer and trigger automatic sync once one is present.
         scope.launch {
             tokenStore.tokenFlow
                 .map { it != null }
@@ -70,36 +60,23 @@ class AppStateManager(
         }
     }
 
-    /**
-     * Called when an emrgi bearer is present (either on app launch or right after a
-     * successful exchange). Triggers automatic data synchronization.
-     */
     private suspend fun onEmrgiSignedIn() {
         Log.d(TAG, "emrgi bearer present")
-
-        // Only run initial sync once per app session
         if (!hasInitializedSync) {
             hasInitializedSync = true
+            val settings = getSyncSettingsUseCase().getOrDefault(SyncSettings())
+            scheduleDataSync(context, settings)
             triggerAutomaticSync()
         }
     }
 
-    /**
-     * Called when there is no emrgi bearer (signed out, local-only, or not-a-member).
-     * Resets initialization state.
-     */
     private fun onEmrgiSignedOut() {
         Log.d(TAG, "emrgi bearer absent")
         hasInitializedSync = false
     }
 
-    /**
-     * Triggers automatic bidirectional sync in the background.
-     * Downloads latest data from the backend and uploads any local changes.
-     */
     private suspend fun triggerAutomaticSync() {
         Log.d(TAG, "Starting automatic sync...")
-
         try {
             when (val result = bidirectionalSyncUseCase(
                 maxUploadBatchSize = 100,
@@ -123,7 +100,7 @@ class AppStateManager(
     }
 
     /**
-     * Manually trigger a sync (can be called from UI).
+     * Manually trigger a bidirectional sync (e.g. from Settings).
      */
     suspend fun manualSync(): BidirectionalSyncUseCase.BidirectionalSyncResult {
         Log.d(TAG, "Manual sync requested")

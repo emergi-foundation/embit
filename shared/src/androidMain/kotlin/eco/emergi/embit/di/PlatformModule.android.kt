@@ -5,11 +5,11 @@ import com.google.firebase.auth.ktx.auth
 import com.google.firebase.firestore.ktx.firestore
 import com.google.firebase.ktx.Firebase
 import eco.emergi.embit.data.api.GridDataRepository
+import eco.emergi.embit.data.emrgi.EmrgiSyncRepository
 import eco.emergi.embit.data.firebase.FirebaseAnalyticsRepository
 import eco.emergi.embit.data.firebase.FirebaseAuthRepository
 import eco.emergi.embit.data.firebase.FirebaseFeedbackRepository
 import eco.emergi.embit.data.firebase.FirebaseUserPreferencesRepository
-import eco.emergi.embit.data.firebase.FirestoreSyncRepository
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.repositories.VppRepositoryImpl
 import eco.emergi.embit.data.sentry.SentryCrashReporter
@@ -82,10 +82,13 @@ actual fun platformModule(): Module = module {
         )
     }
 
-    // Sync Repository (Firestore)
+    // Sync Repository (emrgi backend)
     single<ISyncRepository> {
-        FirestoreSyncRepository(
-            batteryRepository = get()
+        EmrgiSyncRepository(
+            apiClient = get(),
+            batteryRepository = get(),
+            syncStateStore = get(),
+            tokenStore = get()
         )
     }
 

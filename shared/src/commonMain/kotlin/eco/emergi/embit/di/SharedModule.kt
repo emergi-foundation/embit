@@ -6,6 +6,8 @@ import eco.emergi.embit.data.emrgi.EmrgiFeatureFlags
 import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.local.EmbitDatabase
+import eco.emergi.embit.data.local.SqlDelightSyncStateStore
+import eco.emergi.embit.data.local.SyncStateStore
 import eco.emergi.embit.data.repositories.BatteryRepositoryImpl
 import eco.emergi.embit.domain.repositories.BatteryMonitorServiceFactory
 import eco.emergi.embit.domain.repositories.IBatteryMonitorService
@@ -41,6 +43,10 @@ val sharedModule = module {
     // Repositories
     single<IBatteryRepository> {
         BatteryRepositoryImpl(get())
+    }
+
+    single<SyncStateStore> {
+        SqlDelightSyncStateStore(get())
     }
 
     // Battery Monitor Service

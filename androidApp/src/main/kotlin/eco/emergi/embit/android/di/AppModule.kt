@@ -10,6 +10,7 @@ import eco.emergi.embit.android.services.AppStateManager
 import eco.emergi.embit.data.emrgi.EmrgiAnalytics
 import eco.emergi.embit.domain.repositories.ICrashReporter
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
+import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.platform.TokenStore
 import org.koin.java.KoinJavaComponent.inject
 import javax.inject.Singleton
@@ -34,11 +35,13 @@ object AppModule {
         // Get Koin dependencies
         val tokenStore: TokenStore by inject(TokenStore::class.java)
         val bidirectionalSyncUseCase: BidirectionalSyncUseCase by inject(BidirectionalSyncUseCase::class.java)
+        val getSyncSettingsUseCase: GetSyncSettingsUseCase by inject(GetSyncSettingsUseCase::class.java)
 
         return AppStateManager(
             context = context,
             tokenStore = tokenStore,
-            bidirectionalSyncUseCase = bidirectionalSyncUseCase
+            bidirectionalSyncUseCase = bidirectionalSyncUseCase,
+            getSyncSettingsUseCase = getSyncSettingsUseCase
         )
     }
 
