@@ -3,8 +3,10 @@ package eco.emergi.embit.android.services
 import android.content.Context
 import android.util.Log
 import eco.emergi.embit.domain.models.AuthState
+import eco.emergi.embit.domain.models.SyncSettings
 import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
+import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -22,7 +24,8 @@ import kotlinx.coroutines.launch
  * - Background data synchronization
  * - Location-based grid configuration updates
  *
- * WARNING: This class depends on Koin use cases (ObserveAuthStateUseCase, BidirectionalSyncUseCase),
+ * WARNING: This class depends on Koin use cases (ObserveAuthStateUseCase, BidirectionalSyncUseCase,
+ * GetSyncSettingsUseCase),
  * which Hilt's graph cannot resolve. It is intentionally NOT @Inject-constructed: Hilt would either
  * fail to resolve the Koin-only parameter types, or - if those were separately bound - collide with
  * the manual [eco.emergi.embit.android.di.AppModule.provideAppStateManager] binding as a duplicate
@@ -34,15 +37,19 @@ import kotlinx.coroutines.launch
  * instead of racing a real dispatcher against a wall-clock delay.
  *
  * [scheduleDataSync] defaults to [DataSyncScheduler.schedulePeriodicSync], enqueuing the periodic
- * [DataSyncWorker] as soon as the user signs in - not only from the Settings auto-sync toggle. It is a
- * seam (rather than a direct call) so tests can verify the enqueue without driving real WorkManager.
+ * [DataSyncWorker] - with constraints drawn from the member's own [SyncSettings] (fetched via
+ * [getSyncSettingsUseCase]) - as soon as the user signs in, not only from the Settings auto-sync
+ * toggle. It is a seam (rather than a direct call) so tests can verify the enqueue without
+ * driving real WorkManager.
  */
 class AppStateManager(
     private val context: Context,
     private val observeAuthStateUseCase: ObserveAuthStateUseCase,
     private val bidirectionalSyncUseCase: BidirectionalSyncUseCase,
+    private val getSyncSettingsUseCase: GetSyncSettingsUseCase,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val scheduleDataSync: (Context) -> Unit = { ctx -> DataSyncScheduler.schedulePeriodicSync(ctx) }
+    private val scheduleDataSync: (Context, SyncSettings) -> Unit =
+        { ctx, settings -> DataSyncScheduler.schedulePeriodicSync(ctx, settings) }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val TAG = "AppStateManager"
@@ -84,7 +91,8 @@ class AppStateManager(
         // Only run initial sync once per app session
         if (!hasInitializedSync) {
             hasInitializedSync = true
-            scheduleDataSync(context)
+            val settings = getSyncSettingsUseCase().getOrDefault(SyncSettings())
+            scheduleDataSync(context, settings)
             triggerAutomaticSync()
         }
     }

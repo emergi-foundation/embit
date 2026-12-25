@@ -47,7 +47,7 @@ import javax.inject.Inject
  * - AnalyticsManager, CrashlyticsManager, RemoteConfigManager
  *
  * Must instantiate manually (depend on Koin):
- * - AppStateManager (needs ObserveAuthStateUseCase, BidirectionalSyncUseCase)
+ * - AppStateManager (needs ObserveAuthStateUseCase, BidirectionalSyncUseCase, GetSyncSettingsUseCase)
  * - LocationBasedGridManager (needs IUserPreferencesRepository)
  */
 @HiltAndroidApp
@@ -89,7 +89,8 @@ class EmbitApplication : Application() {
         appStateManager = AppStateManager(
             context = this,
             observeAuthStateUseCase = GlobalContext.get().get(),
-            bidirectionalSyncUseCase = GlobalContext.get().get()
+            bidirectionalSyncUseCase = GlobalContext.get().get(),
+            getSyncSettingsUseCase = GlobalContext.get().get()
         )
 
         locationBasedGridManager = LocationBasedGridManager(

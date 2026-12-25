@@ -35,16 +35,24 @@ internal data class ReadingWireModel(
 @Serializable
 internal data class ReadingsUploadRequest(val items: List<ReadingWireModel>)
 
+/** One entry of a [ReadingsUploadResponse.rejected] list: a validation failure for one item. */
+@Serializable
+internal data class RejectedItem(
+    @SerialName("client_uuid") val clientUuid: String,
+    val reason: String = ""
+)
+
 /**
  * `POST /api/v1/devices/{id}/readings` response body. `accepted`/`duplicates` are counts;
- * `rejected` lists the `client_uuid`s that failed validation (so everything else in the
- * uploaded batch - accepted and duplicates alike - is safe to mark synced locally).
+ * `rejected` lists the items that failed validation (so everything else in the uploaded batch -
+ * accepted and duplicates alike - is safe to mark synced locally). Unknown fields are ignored
+ * (see [EmrgiApiClient]'s `Json { ignoreUnknownKeys = true }`).
  */
 @Serializable
 internal data class ReadingsUploadResponse(
     val accepted: Int,
     val duplicates: Int,
-    val rejected: List<String> = emptyList()
+    val rejected: List<RejectedItem> = emptyList()
 )
 
 /** `GET /api/v1/devices/{id}/readings?since=&limit=` response body. */

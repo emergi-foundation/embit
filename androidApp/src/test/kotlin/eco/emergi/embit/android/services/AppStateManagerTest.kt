@@ -2,9 +2,12 @@ package eco.emergi.embit.android.services
 
 import android.content.Context
 import eco.emergi.embit.domain.models.AuthState
+import eco.emergi.embit.domain.models.SyncInterval
+import eco.emergi.embit.domain.models.SyncSettings
 import eco.emergi.embit.domain.models.User
 import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
+import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
 import io.mockk.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,22 +44,32 @@ class AppStateManagerTest {
     private lateinit var context: Context
     private lateinit var observeAuthStateUseCase: ObserveAuthStateUseCase
     private lateinit var bidirectionalSyncUseCase: BidirectionalSyncUseCase
+    private lateinit var getSyncSettingsUseCase: GetSyncSettingsUseCase
     private lateinit var appStateManager: AppStateManager
     private val scheduledDataSyncContexts = mutableListOf<Context>()
+    private val scheduledDataSyncSettings = mutableListOf<SyncSettings>()
 
     @Before
     fun setup() {
         context = mockk(relaxed = true)
         observeAuthStateUseCase = mockk()
         bidirectionalSyncUseCase = mockk()
+        getSyncSettingsUseCase = mockk()
         scheduledDataSyncContexts.clear()
+        scheduledDataSyncSettings.clear()
+
+        coEvery { getSyncSettingsUseCase() } returns Result.success(SyncSettings())
 
         appStateManager = AppStateManager(
             context = context,
             observeAuthStateUseCase = observeAuthStateUseCase,
             bidirectionalSyncUseCase = bidirectionalSyncUseCase,
+            getSyncSettingsUseCase = getSyncSettingsUseCase,
             dispatcher = testDispatcher,
-            scheduleDataSync = { ctx -> scheduledDataSyncContexts.add(ctx) }
+            scheduleDataSync = { ctx, settings ->
+                scheduledDataSyncContexts.add(ctx)
+                scheduledDataSyncSettings.add(settings)
+            }
         )
     }
 
@@ -136,6 +149,36 @@ class AppStateManagerTest {
         assertEquals(1, scheduledDataSyncContexts.size)
         assertEquals(context, scheduledDataSyncContexts.single())
     }
+
+    @Test
+    fun `test DataSyncWorker is scheduled with the member's own sync settings, not a default`() =
+        runTest(testDispatcher) {
+            val user = User(uid = "test-user-123", email = "test@example.com", displayName = "Test User", photoUrl = null)
+            val authState = AuthState.Authenticated(user)
+            val memberSettings = SyncSettings(
+                autoSyncEnabled = true,
+                syncOnWifiOnly = true,
+                syncInterval = SyncInterval.DAILY
+            )
+
+            coEvery { observeAuthStateUseCase() } returns flowOf(authState)
+            coEvery { getSyncSettingsUseCase() } returns Result.success(memberSettings)
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns
+                    BidirectionalSyncUseCase.BidirectionalSyncResult.Success(
+                        uploadedCount = 0,
+                        importedCount = 0,
+                        conflictsResolved = 0,
+                        skippedCount = 0,
+                        duration = 0,
+                        uploadResult = null,
+                        importResult = null
+                    )
+
+            appStateManager.initialize()
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(listOf(memberSettings), scheduledDataSyncSettings)
+        }
 
     @Test
     fun `test DataSyncWorker scheduling is not repeated for a second sign-in in the same session`() =

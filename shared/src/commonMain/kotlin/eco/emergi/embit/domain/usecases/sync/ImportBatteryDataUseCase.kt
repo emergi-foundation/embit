@@ -32,94 +32,88 @@ class ImportBatteryDataUseCase(
         limit: Int = 1000,
         conflictStrategy: ConflictStrategy = ConflictStrategy.KEEP_NEWER
     ): ImportResult {
-        // Check if sync is ready
         if (!syncRepository.isReadyToSync()) {
             return ImportResult.Failure("User not authenticated")
         }
 
         return try {
-            // Fetch readings from Firestore
-            val fetchResult = syncRepository.fetchBatteryReadings(
-                startTimestamp = startTimestamp,
-                endTimestamp = endTimestamp,
-                limit = limit
-            )
-
-            val remoteReadings = fetchResult.getOrNull()
-                ?: return ImportResult.Failure("Failed to fetch remote readings")
-
-            if (remoteReadings.isEmpty()) {
-                return ImportResult.Success(
-                    imported = 0,
-                    skipped = 0,
-                    conflicts = 0
-                )
-            }
-
-            // Get existing local readings in the same time range
             val localReadingsResult = batteryRepository.getReadingsInRange(
                 start = Instant.fromEpochMilliseconds(startTimestamp),
                 end = Instant.fromEpochMilliseconds(endTimestamp)
             )
-            val localReadings = localReadingsResult.getOrNull() ?: emptyList()
+            val knownByTimestamp = (localReadingsResult.getOrNull() ?: emptyList())
+                .associateBy { it.timestamp.toEpochMilliseconds() }
+                .toMutableMap()
 
-            // Create a map of local readings by timestamp (using epoch millis for comparison)
-            val localReadingsByTimestamp = localReadings.associateBy { it.timestamp.toEpochMilliseconds() }
+            val tally = ImportTally()
+            var importError: String? = null
 
-            var imported = 0
-            var skipped = 0
-            var conflicts = 0
-
-            val readingsToImport = mutableListOf<BatteryReading>()
-
-            // Process each remote reading
-            remoteReadings.forEach { remoteReading ->
-                val localReading = localReadingsByTimestamp[remoteReading.timestamp]
-
-                if (localReading == null) {
-                    // No conflict - reading doesn't exist locally
-                    readingsToImport.add(remoteReading.toBatteryReading())
-                } else {
-                    // Conflict - reading exists both locally and remotely
-                    conflicts++
-
-                    val shouldImport = when (conflictStrategy) {
-                        ConflictStrategy.KEEP_NEWER -> {
-                            // Compare sync timestamps if available (remote has syncedAt)
-                            val remoteSyncTime = remoteReading.syncedAt ?: 0
-                            // Local readings don't have syncedAt, so default to their timestamp
-                            val localSyncTime = localReading.timestamp.toEpochMilliseconds()
-                            remoteSyncTime > localSyncTime
-                        }
-                        ConflictStrategy.KEEP_LOCAL -> false
-                        ConflictStrategy.KEEP_REMOTE -> true
-                    }
-
-                    if (shouldImport) {
-                        readingsToImport.add(remoteReading.toBatteryReading())
-                    } else {
-                        skipped++
-                    }
-                }
+            // The restore cursor (persisted by syncRepository) only advances once a page's
+            // readings are imported here, so a failing insert stops paging with the cursor left
+            // at the last fully-imported page - the next run re-fetches from there.
+            val fetchResult = syncRepository.fetchBatteryReadings(startTimestamp, endTimestamp, limit) { page ->
+                importPage(page, knownByTimestamp, conflictStrategy, tally)
+                    .onFailure { importError = "Failed to insert imported readings: ${it.message}" }
             }
 
-            // Bulk insert new readings
-            if (readingsToImport.isNotEmpty()) {
-                val insertResult = batteryRepository.insertReadings(readingsToImport)
-                if (insertResult.isFailure) {
-                    return ImportResult.Failure("Failed to insert imported readings: ${insertResult.exceptionOrNull()?.message}")
-                }
-                imported = readingsToImport.size
+            if (fetchResult.isFailure) {
+                return ImportResult.Failure(importError ?: "Failed to fetch remote readings: ${fetchResult.exceptionOrNull()?.message}")
             }
 
-            ImportResult.Success(
-                imported = imported,
-                skipped = skipped,
-                conflicts = conflicts
-            )
+            ImportResult.Success(imported = tally.imported, skipped = tally.skipped, conflicts = tally.conflicts)
         } catch (e: Exception) {
             ImportResult.Failure("Import failed: ${e.message}")
         }
+    }
+
+    /** Resolves conflicts for one restore page against [knownByTimestamp], then inserts the survivors. */
+    private suspend fun importPage(
+        page: List<SyncableBatteryReading>,
+        knownByTimestamp: MutableMap<Long, BatteryReading>,
+        conflictStrategy: ConflictStrategy,
+        tally: ImportTally
+    ): Result<Unit> {
+        val toImport = mutableListOf<BatteryReading>()
+        page.forEach { remoteReading ->
+            val localReading = knownByTimestamp[remoteReading.timestamp]
+            when {
+                localReading == null -> toImport.add(remoteReading.toBatteryReading())
+                shouldImportOverConflict(remoteReading, localReading, conflictStrategy) -> {
+                    tally.conflicts++
+                    toImport.add(remoteReading.toBatteryReading())
+                }
+                else -> {
+                    tally.conflicts++
+                    tally.skipped++
+                }
+            }
+        }
+        if (toImport.isEmpty()) return Result.success(Unit)
+
+        val insertResult = batteryRepository.insertReadings(toImport)
+        if (insertResult.isFailure) return Result.failure(insertResult.exceptionOrNull() ?: Exception("Insert failed"))
+
+        toImport.forEach { knownByTimestamp[it.timestamp.toEpochMilliseconds()] = it }
+        tally.imported += toImport.size
+        return Result.success(Unit)
+    }
+
+    private fun shouldImportOverConflict(
+        remoteReading: SyncableBatteryReading,
+        localReading: BatteryReading,
+        conflictStrategy: ConflictStrategy
+    ): Boolean = when (conflictStrategy) {
+        // Compare sync timestamps if available (remote has syncedAt); local readings don't have
+        // syncedAt, so default to their own timestamp.
+        ConflictStrategy.KEEP_NEWER -> (remoteReading.syncedAt ?: 0) > localReading.timestamp.toEpochMilliseconds()
+        ConflictStrategy.KEEP_LOCAL -> false
+        ConflictStrategy.KEEP_REMOTE -> true
+    }
+
+    private class ImportTally {
+        var imported = 0
+        var skipped = 0
+        var conflicts = 0
     }
 
     /**

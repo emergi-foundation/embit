@@ -37,7 +37,8 @@ class EmrgiSyncRepositoryTest {
     private fun buildRepository(
         engine: HttpClientEngine,
         batteryRepository: FakeBatteryRepository = FakeBatteryRepository(),
-        syncStateStore: FakeSyncStateStore = FakeSyncStateStore(mapOf("device_id" to DEVICE_ID))
+        syncStateStore: FakeSyncStateStore = FakeSyncStateStore(mapOf("device_id" to DEVICE_ID)),
+        maxBatchBytes: Int = 256 * 1024
     ) = EmrgiSyncRepository(
         apiClient = EmrgiApiClient(
             engine = engine,
@@ -47,7 +48,8 @@ class EmrgiSyncRepositoryTest {
         ),
         batteryRepository = batteryRepository,
         syncStateStore = syncStateStore,
-        tokenStore = FakeTokenStore(initialToken = "token")
+        tokenStore = FakeTokenStore(initialToken = "token"),
+        maxBatchBytes = maxBatchBytes
     )
 
     private fun uploadRequestBody(request: HttpRequestData): ReadingsUploadRequest =
@@ -224,6 +226,161 @@ class EmrgiSyncRepositoryTest {
             assertFalse(capturedBody.contains("userId"))
             assertFalse(capturedBody.contains("person@example.com"))
         }
+
+    @Test
+    fun `upload batches respect the client-side byte cap before any request is sent`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val batchSizes = mutableListOf<Int>()
+            val engine = MockEngine { request ->
+                val body = uploadRequestBody(request)
+                batchSizes.add(body.items.size)
+                respond(
+                    content = wireJson.encodeToString(
+                        ReadingsUploadResponse.serializer(),
+                        ReadingsUploadResponse(accepted = body.items.size, duplicates = 0)
+                    ),
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders
+                )
+            }
+            // A tiny byte cap forces a split well below the 500-item cap, with no 413 involved.
+            val repository = buildRepository(engine, maxBatchBytes = 300)
+
+            val result = repository.syncBatteryReadings(readings(10))
+
+            assertTrue(batchSizes.size > 1, "expected more than one request, got $batchSizes")
+            assertTrue(batchSizes.all { it < 10 })
+            assertTrue(result is SyncResult.Success)
+            assertEquals(10, (result as SyncResult.Success).syncedCount)
+        }
+
+    @Test
+    fun `429 persists a not-before timestamp that blocks the next run`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var requestCount = 0
+            val engine = MockEngine {
+                requestCount += 1
+                respond(
+                    content = "",
+                    status = HttpStatusCode.TooManyRequests,
+                    headers = headersOf(HttpHeaders.RetryAfter, listOf("5"))
+                )
+            }
+            val syncStateStore = FakeSyncStateStore(mapOf("device_id" to DEVICE_ID))
+            val repository = buildRepository(engine, syncStateStore = syncStateStore)
+
+            repository.syncBatteryReadings(readings(1))
+            assertEquals(1, requestCount)
+            assertTrue(syncStateStore.get("rate_limited_until")?.toLongOrNull() != null)
+
+            // Still well inside the 5 s Retry-After window: no further request is made.
+            val secondResult = repository.syncBatteryReadings(readings(1))
+
+            assertEquals(1, requestCount)
+            assertTrue(secondResult is SyncResult.Failure)
+        }
+
+    // Test name and local names are kept short: a long backtick test name combined with a named
+    // val holding a lambda can overflow the encrypted-filename limit of some home-dir filesystems
+    // (e.g. eCryptfs) for the generated nested-lambda .class file.
+    @Test
+    fun `a failing import stops restore at the last good page`() = runTest(UnconfinedTestDispatcher()) {
+        val engine = MockEngine { request ->
+            val since = request.url.parameters["since"]
+            val page = when (since) {
+                "1970-01-01T00:00:00Z" -> RestorePageResponse(items = listOf(sampleWireReading("a")), nextSince = "cursor-a")
+                "cursor-a" -> RestorePageResponse(items = listOf(sampleWireReading("b")), nextSince = "cursor-b")
+                "cursor-b" -> RestorePageResponse(items = listOf(sampleWireReading("c")), nextSince = null)
+                else -> error("unexpected since=$since")
+            }
+            respond(
+                content = wireJson.encodeToString(RestorePageResponse.serializer(), page),
+                status = HttpStatusCode.OK,
+                headers = jsonHeaders
+            )
+        }
+        val syncStateStore = FakeSyncStateStore(mapOf("device_id" to DEVICE_ID))
+        val repository = buildRepository(engine, syncStateStore = syncStateStore)
+        val pages = mutableListOf<List<String>>()
+
+        // The second page ("cursor-a" -> "b") fails to import; the run must stop there.
+        val run1 = repository.fetchBatteryReadings(startTimestamp = 0, endTimestamp = 0, limit = 1000) { page ->
+            pages.add(page.map { it.clientUuid })
+            if (page.any { it.clientUuid == "b" }) {
+                Result.failure(Exception("local insert failed"))
+            } else {
+                Result.success(Unit)
+            }
+        }
+
+        assertTrue(run1.isFailure)
+        assertEquals(listOf(listOf("a"), listOf("b")), pages)
+        // The cursor is still at the end of the first (successfully imported) page, not "cursor-b".
+        assertEquals("cursor-a", syncStateStore.get("restore_cursor"))
+
+        // A later run with a working importer re-fetches from the persisted cursor and completes.
+        pages.clear()
+        val run2 = repository.fetchBatteryReadings(startTimestamp = 0, endTimestamp = 0, limit = 1000) { page ->
+            pages.add(page.map { it.clientUuid })
+            Result.success(Unit)
+        }
+
+        assertEquals(listOf(listOf("b"), listOf("c")), pages)
+        assertEquals(listOf("b", "c"), run2.getOrNull()?.map { it.clientUuid })
+        assertEquals("cursor-b", syncStateStore.get("restore_cursor"))
+    }
+
+    @Test
+    fun `ReadingsUploadResponse matches the B5 shape and ignores unknown fields`() {
+        val json = """
+            {
+                "accepted": 2,
+                "duplicates": 1,
+                "rejected": [
+                    {"client_uuid": "bad-1", "reason": "recorded_at out of range"},
+                    {"client_uuid": "bad-2", "reason": "invalid voltage"}
+                ],
+                "server_time": "2026-01-01T00:00:00Z"
+            }
+        """.trimIndent()
+
+        val response = wireJson.decodeFromString(ReadingsUploadResponse.serializer(), json)
+
+        assertEquals(2, response.accepted)
+        assertEquals(1, response.duplicates)
+        assertEquals(
+            listOf("bad-1" to "recorded_at out of range", "bad-2" to "invalid voltage"),
+            response.rejected.map { it.clientUuid to it.reason }
+        )
+    }
+
+    @Test
+    fun `rejected items are excluded from markReadingsAsSynced`() = runTest(UnconfinedTestDispatcher()) {
+        val engine = MockEngine { request ->
+            val body = uploadRequestBody(request)
+            respond(
+                content = wireJson.encodeToString(
+                    ReadingsUploadResponse.serializer(),
+                    ReadingsUploadResponse(
+                        accepted = body.items.size - 1,
+                        duplicates = 0,
+                        rejected = listOf(RejectedItem(clientUuid = body.items.first().clientUuid, reason = "invalid"))
+                    )
+                ),
+                status = HttpStatusCode.OK,
+                headers = jsonHeaders
+            )
+        }
+        val batteryRepository = FakeBatteryRepository()
+        val repository = buildRepository(engine, batteryRepository)
+        val batch = readings(3)
+
+        val result = repository.syncBatteryReadings(batch)
+
+        assertEquals(setOf(batch[1].clientUuid, batch[2].clientUuid), batteryRepository.markedSyncedCalls.flatten().toSet())
+        assertTrue(result is SyncResult.Success)
+        assertEquals(2, (result as SyncResult.Success).syncedCount)
+    }
 
     private fun sampleWireReading(clientUuid: String) = ReadingWireModel(
         clientUuid = clientUuid,

@@ -445,7 +445,7 @@ fun SettingsScreen(
                                     }
                                     // Schedule or cancel background sync
                                     if (enabled) {
-                                        DataSyncScheduler.schedulePeriodicSync(context, newSettings.syncInterval)
+                                        DataSyncScheduler.schedulePeriodicSync(context, newSettings)
                                     } else {
                                         DataSyncScheduler.cancelPeriodicSync(context)
                                     }
@@ -481,6 +481,7 @@ fun SettingsScreen(
                                     scope.launch {
                                         saveSyncSettingsUseCase(newSettings)
                                     }
+                                    DataSyncScheduler.schedulePeriodicSync(context, newSettings)
                                 },
                                 enabled = syncSettings.autoSyncEnabled,
                                 modifier = Modifier.semantics {
