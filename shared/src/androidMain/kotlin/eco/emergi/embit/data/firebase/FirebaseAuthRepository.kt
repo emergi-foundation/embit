@@ -1,9 +1,13 @@
 package eco.emergi.embit.data.firebase
 
+import android.app.Activity
+import com.google.firebase.FirebaseException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.auth.UserProfileChangeRequest
+import com.google.firebase.auth.PhoneAuthCredential
+import com.google.firebase.auth.PhoneAuthOptions
+import com.google.firebase.auth.PhoneAuthProvider
 import eco.emergi.embit.domain.models.AuthResult
 import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.models.User
@@ -11,15 +15,33 @@ import eco.emergi.embit.domain.repositories.IAuthRepository
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 /**
  * Firebase implementation of the authentication repository.
- * Handles all authentication operations using Firebase Auth.
+ *
+ * Handles phone and Google sign-in via Firebase Auth. Session authorization (the emrgi
+ * bearer) is a separate concern, handled by `EmrgiSessionRepository`. [attachActivity] must
+ * be called with the current host `Activity` before [startPhoneVerification], since Firebase's
+ * phone-auth reCAPTCHA fallback requires one; the shared `IAuthRepository` interface stays
+ * platform-agnostic by taking it out-of-band instead of as a method parameter.
  */
 class FirebaseAuthRepository(
     private val firebaseAuth: FirebaseAuth = FirebaseAuth.getInstance()
 ) : IAuthRepository {
+
+    @Volatile
+    private var activity: Activity? = null
+
+    @Volatile
+    private var pendingVerificationId: String? = null
+
+    fun attachActivity(activity: Activity) {
+        this.activity = activity
+    }
 
     override fun observeAuthState(): Flow<AuthState> = callbackFlow {
         val authStateListener = FirebaseAuth.AuthStateListener { auth ->
@@ -47,15 +69,50 @@ class FirebaseAuthRepository(
         awaitClose { firebaseAuth.removeAuthStateListener(authStateListener) }
     }
 
-    override suspend fun getCurrentUser(): User? {
-        return firebaseAuth.currentUser?.toUser()
+    override suspend fun startPhoneVerification(phoneE164: String): Result<Unit> {
+        val hostActivity = activity
+            ?: return Result.failure(IllegalStateException("No host activity attached; call attachActivity() first"))
+
+        return suspendCancellableCoroutine { continuation ->
+            val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
+                override fun onVerificationCompleted(credential: PhoneAuthCredential) {
+                    // Auto-retrieval: sign in immediately without waiting for confirmCode();
+                    // observeAuthState() reflects the result once the sign-in task completes.
+                    firebaseAuth.signInWithCredential(credential)
+                    if (continuation.isActive) continuation.resume(Result.success(Unit))
+                }
+
+                override fun onVerificationFailed(e: FirebaseException) {
+                    if (continuation.isActive) continuation.resume(Result.failure(e))
+                }
+
+                override fun onCodeSent(verificationId: String, token: PhoneAuthProvider.ForceResendingToken) {
+                    pendingVerificationId = verificationId
+                    if (continuation.isActive) continuation.resume(Result.success(Unit))
+                }
+            }
+
+            val options = PhoneAuthOptions.newBuilder(firebaseAuth)
+                .setPhoneNumber(phoneE164)
+                .setTimeout(60L, TimeUnit.SECONDS)
+                .setActivity(hostActivity)
+                .setCallbacks(callbacks)
+                .build()
+
+            PhoneAuthProvider.verifyPhoneNumber(options)
+        }
     }
 
-    override suspend fun signInWithEmail(email: String, password: String): AuthResult {
+    override suspend fun confirmCode(code: String): AuthResult {
+        val verificationId = pendingVerificationId
+            ?: return AuthResult.Failure("No verification in progress")
+
         return try {
-            val result = firebaseAuth.signInWithEmailAndPassword(email, password).await()
+            val credential = PhoneAuthProvider.getCredential(verificationId, code)
+            val result = firebaseAuth.signInWithCredential(credential).await()
             val user = result.user?.toUser()
             if (user != null) {
+                pendingVerificationId = null
                 AuthResult.Success(user)
             } else {
                 AuthResult.Failure("Sign in failed: User data not available")
@@ -66,44 +123,7 @@ class FirebaseAuthRepository(
                 code = e.errorCode
             )
         } catch (e: Exception) {
-            AuthResult.Failure("Sign in failed: ${e.message ?: "Unknown error"}")
-        }
-    }
-
-    override suspend fun signUpWithEmail(
-        email: String,
-        password: String,
-        displayName: String?
-    ): AuthResult {
-        return try {
-            // Create the user account
-            val result = firebaseAuth.createUserWithEmailAndPassword(email, password).await()
-            val firebaseUser = result.user
-
-            if (firebaseUser == null) {
-                return AuthResult.Failure("Sign up failed: User creation failed")
-            }
-
-            // Update display name if provided
-            if (!displayName.isNullOrBlank()) {
-                val profileUpdates = UserProfileChangeRequest.Builder()
-                    .setDisplayName(displayName)
-                    .build()
-                firebaseUser.updateProfile(profileUpdates).await()
-            }
-
-            // Reload user to get updated profile
-            firebaseUser.reload().await()
-
-            val user = firebaseUser.toUser()
-            AuthResult.Success(user)
-        } catch (e: FirebaseAuthException) {
-            AuthResult.Failure(
-                message = getErrorMessage(e.errorCode),
-                code = e.errorCode
-            )
-        } catch (e: Exception) {
-            AuthResult.Failure("Sign up failed: ${e.message ?: "Unknown error"}")
+            AuthResult.Failure("Code confirmation failed: ${e.message ?: "Unknown error"}")
         }
     }
 
@@ -127,27 +147,17 @@ class FirebaseAuthRepository(
         }
     }
 
-    override suspend fun signInAnonymously(): AuthResult {
+    override suspend fun getIdToken(forceRefresh: Boolean): String? {
         return try {
-            val result = firebaseAuth.signInAnonymously().await()
-            val user = result.user?.toUser()
-            if (user != null) {
-                AuthResult.Success(user)
-            } else {
-                AuthResult.Failure("Anonymous sign in failed: User data not available")
-            }
-        } catch (e: FirebaseAuthException) {
-            AuthResult.Failure(
-                message = getErrorMessage(e.errorCode),
-                code = e.errorCode
-            )
+            firebaseAuth.currentUser?.getIdToken(forceRefresh)?.await()?.token
         } catch (e: Exception) {
-            AuthResult.Failure("Anonymous sign in failed: ${e.message ?: "Unknown error"}")
+            null
         }
     }
 
     override suspend fun signOut(): Result<Unit> {
         return try {
+            pendingVerificationId = null
             firebaseAuth.signOut()
             Result.success(Unit)
         } catch (e: Exception) {
@@ -155,87 +165,21 @@ class FirebaseAuthRepository(
         }
     }
 
-    override suspend fun deleteAccount(): Result<Unit> {
-        return try {
-            val user = firebaseAuth.currentUser
-                ?: return Result.failure(Exception("No user signed in"))
-            user.delete().await()
-            Result.success(Unit)
-        } catch (e: FirebaseAuthException) {
-            Result.failure(Exception(getErrorMessage(e.errorCode)))
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    override fun continueLocalOnly() {
+        // Must actually sign out of Firebase: a prior phone/Google sign-in (e.g. the user
+        // chose local-only after landing on AuthState.NotAMember) would otherwise leave
+        // Firebase reporting AuthState.Authenticated, which would make AppStateManager treat
+        // the user as signed in and trigger sync even in local-only mode.
+        pendingVerificationId = null
+        firebaseAuth.signOut()
     }
 
-    override suspend fun sendPasswordResetEmail(email: String): Result<Unit> {
-        return try {
-            firebaseAuth.sendPasswordResetEmail(email).await()
-            Result.success(Unit)
-        } catch (e: FirebaseAuthException) {
-            Result.failure(Exception(getErrorMessage(e.errorCode)))
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    override suspend fun updateDisplayName(displayName: String): Result<Unit> {
-        return try {
-            val user = firebaseAuth.currentUser
-                ?: return Result.failure(Exception("No user signed in"))
-
-            val profileUpdates = UserProfileChangeRequest.Builder()
-                .setDisplayName(displayName)
-                .build()
-
-            user.updateProfile(profileUpdates).await()
-            Result.success(Unit)
-        } catch (e: FirebaseAuthException) {
-            Result.failure(Exception(getErrorMessage(e.errorCode)))
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    override suspend fun updateEmail(newEmail: String): Result<Unit> {
-        return try {
-            val user = firebaseAuth.currentUser
-                ?: return Result.failure(Exception("No user signed in"))
-            user.updateEmail(newEmail).await()
-            Result.success(Unit)
-        } catch (e: FirebaseAuthException) {
-            Result.failure(Exception(getErrorMessage(e.errorCode)))
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    override suspend fun updatePassword(newPassword: String): Result<Unit> {
-        return try {
-            val user = firebaseAuth.currentUser
-                ?: return Result.failure(Exception("No user signed in"))
-            user.updatePassword(newPassword).await()
-            Result.success(Unit)
-        } catch (e: FirebaseAuthException) {
-            Result.failure(Exception(getErrorMessage(e.errorCode)))
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    override suspend fun getCurrentUser(): User? {
+        return firebaseAuth.currentUser?.toUser()
     }
 
     override suspend fun isSignedIn(): Boolean {
         return firebaseAuth.currentUser != null
-    }
-
-    override suspend fun reloadUser(): Result<User?> {
-        return try {
-            val user = firebaseAuth.currentUser
-                ?: return Result.success(null)
-            user.reload().await()
-            Result.success(user.toUser())
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
     }
 
     /**
@@ -258,17 +202,13 @@ class FirebaseAuthRepository(
      */
     private fun getErrorMessage(errorCode: String): String {
         return when (errorCode) {
-            "ERROR_INVALID_EMAIL" -> "The email address is invalid."
-            "ERROR_WRONG_PASSWORD" -> "The password is incorrect."
-            "ERROR_USER_NOT_FOUND" -> "No account found with this email."
-            "ERROR_USER_DISABLED" -> "This account has been disabled."
+            "ERROR_INVALID_PHONE_NUMBER" -> "The phone number is invalid."
+            "ERROR_INVALID_VERIFICATION_CODE" -> "The verification code is incorrect."
+            "ERROR_SESSION_EXPIRED" -> "The verification code expired. Please request a new one."
             "ERROR_TOO_MANY_REQUESTS" -> "Too many attempts. Please try again later."
             "ERROR_OPERATION_NOT_ALLOWED" -> "This sign in method is not allowed."
-            "ERROR_EMAIL_ALREADY_IN_USE" -> "An account already exists with this email."
-            "ERROR_WEAK_PASSWORD" -> "The password is too weak. Use at least 6 characters."
-            "ERROR_REQUIRES_RECENT_LOGIN" -> "This operation requires recent authentication. Please sign in again."
             "ERROR_CREDENTIAL_ALREADY_IN_USE" -> "This credential is already associated with a different account."
-            "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" -> "An account already exists with the same email but different sign-in method."
+            "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" -> "An account already exists with the same identity but a different sign-in method."
             else -> "Authentication failed. Please try again."
         }
     }

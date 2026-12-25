@@ -26,6 +26,7 @@ import eco.emergi.embit.android.services.BatteryWorkScheduler
 import eco.emergi.embit.android.services.DataSyncScheduler
 import eco.emergi.embit.android.services.GridMonitorScheduler
 import eco.emergi.embit.android.ui.components.FeedbackDialog
+import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.models.EnergyProduct
 import eco.emergi.embit.domain.models.EnergyProducts
@@ -33,6 +34,7 @@ import eco.emergi.embit.domain.models.Feedback
 import eco.emergi.embit.domain.models.SyncInterval
 import eco.emergi.embit.domain.models.SyncResult
 import eco.emergi.embit.domain.models.SyncSettings
+import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IFeedbackRepository
 import javax.inject.Inject
 import eco.emergi.embit.domain.usecases.ManageBatteryDataUseCase
@@ -40,6 +42,8 @@ import eco.emergi.embit.domain.usecases.auth.*
 import eco.emergi.embit.domain.usecases.grid.GetEnergyProductUseCase
 import eco.emergi.embit.domain.usecases.grid.SetEnergyProductUseCase
 import eco.emergi.embit.domain.usecases.sync.*
+import eco.emergi.embit.platform.DeviceIdentity
+import eco.emergi.embit.platform.SignedOutSignal
 import eco.emergi.embit.presentation.AuthViewModel
 import eco.emergi.embit.presentation.SettingsUiState
 import eco.emergi.embit.presentation.SettingsViewModel
@@ -100,25 +104,31 @@ fun SettingsScreen(
 
     // Get auth use cases from Koin
     val observeAuthStateUseCase: ObserveAuthStateUseCase = koinInject()
-    val signInUseCase: SignInUseCase = koinInject()
-    val signUpUseCase: SignUpUseCase = koinInject()
+    val startPhoneVerificationUseCase: StartPhoneVerificationUseCase = koinInject()
+    val confirmCodeUseCase: ConfirmCodeUseCase = koinInject()
     val signOutUseCase: SignOutUseCase = koinInject()
     val getCurrentUserUseCase: GetCurrentUserUseCase = koinInject()
-    val sendPasswordResetUseCase: SendPasswordResetUseCase = koinInject()
     val signInWithGoogleUseCase: SignInWithGoogleUseCase = koinInject()
     val isNewUserUseCase: IsNewUserUseCase = koinInject()
+    val authRepository: IAuthRepository = koinInject()
+    val sessionRepository: EmrgiSessionRepository = koinInject()
+    val deviceIdentity: DeviceIdentity = koinInject()
+    val signedOutSignal: SignedOutSignal = koinInject()
     val userPreferencesRepository: eco.emergi.embit.domain.repositories.IUserPreferencesRepository = koinInject()
 
     val authViewModel = remember {
         AuthViewModel(
             observeAuthStateUseCase = observeAuthStateUseCase,
-            signInUseCase = signInUseCase,
-            signUpUseCase = signUpUseCase,
+            startPhoneVerificationUseCase = startPhoneVerificationUseCase,
+            confirmCodeUseCase = confirmCodeUseCase,
             signOutUseCase = signOutUseCase,
             getCurrentUserUseCase = getCurrentUserUseCase,
-            sendPasswordResetUseCase = sendPasswordResetUseCase,
             signInWithGoogleUseCase = signInWithGoogleUseCase,
             isNewUserUseCase = isNewUserUseCase,
+            authRepository = authRepository,
+            sessionRepository = sessionRepository,
+            deviceIdentity = deviceIdentity,
+            signedOutSignal = signedOutSignal,
             userPreferencesRepository = userPreferencesRepository,
             viewModelScope = scope
         )
@@ -164,7 +174,7 @@ fun SettingsScreen(
 
     // Load sync settings when authenticated
     LaunchedEffect(authState) {
-        if (authState is AuthState.Authenticated) {
+        if (authState is AuthState.SignedIn) {
             getSyncSettingsUseCase().onSuccess { settings ->
                 syncSettings = settings
             }
@@ -251,7 +261,7 @@ fun SettingsScreen(
                             }
                             // Ctrl+S: Sync now
                             event.isCtrlPressed && event.key == Key.S -> {
-                                if (authState is eco.emergi.embit.domain.models.AuthState.Authenticated &&
+                                if (authState is eco.emergi.embit.domain.models.AuthState.SignedIn &&
                                     !isSyncing) {
                                     scope.launch {
                                         isSyncing = true
@@ -331,7 +341,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     when (authState) {
-                        is AuthState.Authenticated -> {
+                        is AuthState.SignedIn -> {
                             // User is authenticated
                             currentUser?.let { user ->
                                 Row(
@@ -360,8 +370,11 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                        is AuthState.Unauthenticated -> {
-                            // User is not authenticated
+                        is AuthState.Unauthenticated, is AuthState.Authenticated, is AuthState.NotAMember -> {
+                            // Not signed in to emrgi: Unauthenticated (incl. local-only) and
+                            // NotAMember (Firebase-authenticated, not yet a member) both need the
+                            // same sign-in prompt; Authenticated is Firebase-level only and never
+                            // reaches this ViewModel's authState in practice.
                             Column {
                                 Text(
                                     text = stringResource(R.string.settings_sign_in_message),
@@ -407,7 +420,7 @@ fun SettingsScreen(
             }
 
             // Data Sync Section (only show when authenticated)
-            if (authState is AuthState.Authenticated) {
+            if (authState is AuthState.SignedIn) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -817,7 +830,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = { showFeedbackDialog = true },
                             modifier = Modifier.fillMaxWidth(),
-                            enabled = authState is AuthState.Authenticated
+                            enabled = authState is AuthState.SignedIn
                         ) {
                             Icon(Icons.Default.Star, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
@@ -833,7 +846,7 @@ fun SettingsScreen(
                             OutlinedButton(
                                 onClick = { showFeedbackDialog = true },
                                 modifier = Modifier.weight(1f),
-                                enabled = authState is AuthState.Authenticated
+                                enabled = authState is AuthState.SignedIn
                             ) {
                                 Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -843,7 +856,7 @@ fun SettingsScreen(
                             OutlinedButton(
                                 onClick = { showFeedbackDialog = true },
                                 modifier = Modifier.weight(1f),
-                                enabled = authState is AuthState.Authenticated
+                                enabled = authState is AuthState.SignedIn
                             ) {
                                 Icon(Icons.Default.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -851,7 +864,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        if (authState !is AuthState.Authenticated) {
+                        if (authState !is AuthState.SignedIn) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 stringResource(R.string.settings_sign_in_to_feedback),
@@ -1113,7 +1126,7 @@ fun SettingsScreen(
         }
 
         // Feedback Dialog
-        if (showFeedbackDialog && authState is AuthState.Authenticated) {
+        if (showFeedbackDialog && authState is AuthState.SignedIn) {
             val userId = currentUser?.uid ?: ""
             // Get current battery status from real-time battery monitoring
             val batteryPercentage = currentBatteryReading?.batteryPercentage ?: 0

@@ -314,6 +314,7 @@ class EmrgiSyncRepository(
         EmrgiApiError.NotFound -> "Not found"
         EmrgiApiError.PayloadTooLarge -> "Payload too large"
         is EmrgiApiError.Conflict -> "Conflict: ${error.body}"
+        is EmrgiApiError.Forbidden -> "Forbidden: ${error.body}"
         is EmrgiApiError.Server -> "Server error ${error.statusCode}"
         is EmrgiApiError.Network -> "Network error: ${error.cause.message}"
     }
