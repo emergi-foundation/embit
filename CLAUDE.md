@@ -6,7 +6,7 @@ This file provides guidance to Claude Code when working with code in this reposi
 
 **Embit** is a modern Kotlin Multiplatform (KMP) battery monitoring application that tracks smartphone battery health and provides intelligent recommendations to optimize battery longevity. The app is built with Clean Architecture principles and uses Compose Multiplatform for UI.
 
-**Current Status**: Version 2.0.0 - Complete KMP rewrite from legacy Android-only app
+**Current Status**: Version 2.2.3 - KMP rewrite complete; emrgi backend integration in progress (see "Ralph loop + emrgi integration" below)
 
 **Package**: `eco.emergi.embit`
 **Platform Support**: Android (implemented), Web (planned), iOS (future)
@@ -271,20 +271,12 @@ appStateManager = AppStateManager(
 - `PredictBatteryLifeUseCase.kt:19`
 - `GenerateChargingRecommendationsUseCase.kt:18`
 
-### 4. Data Migration System
+### 4. Room → SQLDelight Migration (completed, code removed)
 
-**Room → SQLDelight Migration**:
-- Automatic detection of legacy database
-- Smart data transformation with unit conversions
-- Battery percentage estimation from voltage
-- State derivation from amperage
-- Beautiful migration UI with progress states
-- One-time process with state tracking
-
-**Code Reference**:
-- `DataMigrationManager.kt:17`
-- `MigrationScreen.kt:18`
-- `MIGRATION.md` (comprehensive guide)
+The one-time Room → SQLDelight migration (`DataMigrationManager`, `MigrationScreen`) that shipped
+with the v2.0 KMP rewrite has run its course and the code has since been removed; `androidApp/`
+no longer carries a `migration/` package. See `docs/archive/` for the historical migration
+documents from that rewrite.
 
 ## Technology Stack
 
@@ -528,8 +520,8 @@ A small key/value store for sync bookkeeping, e.g. `device_id`, `last_upload_at`
 - [Material 3](https://m3.material.io/)
 
 **Internal Docs**:
-- `MIGRATION.md` - Data migration guide
-- `README.md` - Project overview
+- `README.md` - Project overview, flavors, verify.sh, backend integration, Firebase scope
+- `docs/archive/` - Superseded planning/progress docs from the Firebase-only v2.0-v2.2 development
 
 **Code References**:
 - Architecture: `shared/src/commonMain/kotlin/`
@@ -544,4 +536,4 @@ A small key/value store for sync bookkeeping, e.g. `device_id`, `last_upload_at`
 
 ---
 
-Last updated: 2025-10-22 - Version 2.0.0 KMP Rewrite
+Last updated: 2026-12-25 - Version 2.2.3, EMBIT-H3 README/CLAUDE.md refresh
