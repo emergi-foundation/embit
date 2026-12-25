@@ -2,32 +2,36 @@ package eco.emergi.embit.android.services
 
 import android.content.Context
 import android.util.Log
-import eco.emergi.embit.domain.models.AuthState
-import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
+import eco.emergi.embit.platform.TokenStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
  * Manages app-wide state initialization and automatic background tasks.
  *
  * Responsibilities:
- * - Automatic data sync for authenticated users on app launch
- * - Persistent authentication state monitoring
+ * - Automatic data sync for emrgi members on app launch
  * - Background data synchronization
- * - Location-based grid configuration updates
  *
- * WARNING: This class depends on Koin use cases (ObserveAuthStateUseCase, BidirectionalSyncUseCase),
+ * WARNING: This class depends on Koin dependencies (TokenStore, BidirectionalSyncUseCase),
  * which Hilt's graph cannot resolve. It is intentionally NOT @Inject-constructed: Hilt would either
  * fail to resolve the Koin-only parameter types, or - if those were separately bound - collide with
  * the manual [eco.emergi.embit.android.di.AppModule.provideAppStateManager] binding as a duplicate
  * binding for this type. Construct it directly after Koin's startKoin() instead (see
  * EmbitApplication.onCreate()).
+ *
+ * Gated on [TokenStore.tokenFlow] - i.e. on a successful `/auth/firebase/exchange` - rather than
+ * on Firebase auth state: a Firebase-authenticated user who isn't (yet, or ever) an emrgi member
+ * stores no bearer, so automatic sync (which uploads/downloads readings over HTTP) correctly never
+ * runs for them while the app stays local-only.
  *
  * [dispatcher] defaults to [Dispatchers.IO] in production; tests pass a [kotlinx.coroutines.test.TestDispatcher]
  * so the background sync launched from [initialize] can be driven deterministically with advanceUntilIdle()
@@ -35,7 +39,7 @@ import kotlinx.coroutines.launch
  */
 class AppStateManager(
     private val context: Context,
-    private val observeAuthStateUseCase: ObserveAuthStateUseCase,
+    private val tokenStore: TokenStore,
     private val bidirectionalSyncUseCase: BidirectionalSyncUseCase,
     dispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
@@ -51,30 +55,27 @@ class AppStateManager(
     fun initialize() {
         Log.d(TAG, "Initializing app state manager")
 
-        // Monitor authentication state and trigger automatic sync
+        // Monitor the emrgi bearer and trigger automatic sync once one is present.
         scope.launch {
-            observeAuthStateUseCase().collectLatest { authState ->
-                when (authState) {
-                    is AuthState.Authenticated -> {
-                        onUserAuthenticated(authState.user.uid)
-                    }
-                    is AuthState.Unauthenticated -> {
-                        onUserUnauthenticated()
-                    }
-                    else -> {
-                        // Loading state - do nothing
+            tokenStore.tokenFlow
+                .map { it != null }
+                .distinctUntilChanged()
+                .collectLatest { signedIn ->
+                    if (signedIn) {
+                        onEmrgiSignedIn()
+                    } else {
+                        onEmrgiSignedOut()
                     }
                 }
-            }
         }
     }
 
     /**
-     * Called when user is authenticated (either on app launch or after sign-in).
-     * Triggers automatic data synchronization.
+     * Called when an emrgi bearer is present (either on app launch or right after a
+     * successful exchange). Triggers automatic data synchronization.
      */
-    private suspend fun onUserAuthenticated(userId: String) {
-        Log.d(TAG, "User authenticated: $userId")
+    private suspend fun onEmrgiSignedIn() {
+        Log.d(TAG, "emrgi bearer present")
 
         // Only run initial sync once per app session
         if (!hasInitializedSync) {
@@ -84,17 +85,17 @@ class AppStateManager(
     }
 
     /**
-     * Called when user signs out.
+     * Called when there is no emrgi bearer (signed out, local-only, or not-a-member).
      * Resets initialization state.
      */
-    private fun onUserUnauthenticated() {
-        Log.d(TAG, "User unauthenticated")
+    private fun onEmrgiSignedOut() {
+        Log.d(TAG, "emrgi bearer absent")
         hasInitializedSync = false
     }
 
     /**
      * Triggers automatic bidirectional sync in the background.
-     * Downloads latest data from Firestore and uploads any local changes.
+     * Downloads latest data from the backend and uploads any local changes.
      */
     private suspend fun triggerAutomaticSync() {
         Log.d(TAG, "Starting automatic sync...")

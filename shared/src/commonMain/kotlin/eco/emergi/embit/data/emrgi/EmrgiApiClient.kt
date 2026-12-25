@@ -117,6 +117,7 @@ class EmrgiApiClient(
 
     suspend fun errorFor(response: HttpResponse, flagGated: Boolean): EmrgiApiError? = when (response.status.value) {
         in 200..299 -> null
+        403 -> EmrgiApiError.Forbidden(response.bodyAsText())
         404 -> if (flagGated) EmrgiApiError.FeatureOff else EmrgiApiError.NotFound
         409 -> EmrgiApiError.Conflict(response.bodyAsText())
         413 -> EmrgiApiError.PayloadTooLarge

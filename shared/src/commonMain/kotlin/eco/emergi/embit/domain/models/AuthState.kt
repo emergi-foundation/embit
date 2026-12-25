@@ -33,6 +33,20 @@ sealed class AuthState {
      */
     @Serializable
     data class Error(val message: String, val code: String? = null) : AuthState()
+
+    /**
+     * The Firebase ID token was exchanged for an emrgi bearer session
+     * (`EmrgiSessionRepository.exchange`); the user is signed in to emrgi.
+     */
+    @Serializable
+    data object SignedIn : AuthState()
+
+    /**
+     * Firebase authenticated the user, but they are not an emrgi member yet. The app stays
+     * local-only and offers [joinUrl] (https://www.emrgi.coop/join).
+     */
+    @Serializable
+    data class NotAMember(val joinUrl: String) : AuthState()
 }
 
 /**
