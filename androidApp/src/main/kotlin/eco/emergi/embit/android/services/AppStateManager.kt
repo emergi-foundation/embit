@@ -7,6 +7,7 @@ import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,14 +28,19 @@ import javax.inject.Singleton
  * WARNING: This class depends on Koin use cases (ObserveAuthStateUseCase, BidirectionalSyncUseCase).
  * Do NOT inject this via Hilt in EmbitApplication - it will crash at startup!
  * Instead, manually instantiate it after Koin initialization using GlobalContext.get().
+ *
+ * [dispatcher] defaults to [Dispatchers.IO] in production; tests pass a [kotlinx.coroutines.test.TestDispatcher]
+ * so the background sync launched from [initialize] can be driven deterministically with advanceUntilIdle()
+ * instead of racing a real dispatcher against a wall-clock delay.
  */
 @Singleton
 class AppStateManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val observeAuthStateUseCase: ObserveAuthStateUseCase,
-    private val bidirectionalSyncUseCase: BidirectionalSyncUseCase
+    private val bidirectionalSyncUseCase: BidirectionalSyncUseCase,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val TAG = "AppStateManager"
 
     private var hasInitializedSync = false

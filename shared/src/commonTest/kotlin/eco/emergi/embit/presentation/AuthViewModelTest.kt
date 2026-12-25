@@ -474,24 +474,31 @@ class AuthViewModelTest {
 
     private class FakeUserPreferencesRepository : IUserPreferencesRepository {
         var wasGetPreferencesCalled = false
-        private var isNewUser: Boolean = false
-        private val defaultPreferences = UserPreferences(
+
+        // IsNewUserUseCase derives "new user" from how recently preferences were updated,
+        // so the fake must drive that signal through updatedAt rather than a separate flag.
+        private var preferencesUpdatedAt: Long = System.currentTimeMillis()
+
+        private fun currentPreferences() = UserPreferences(
             userId = "test-uid",
-            location = "CAISO_NORTH"
+            location = "CAISO_NORTH",
+            updatedAt = preferencesUpdatedAt
         )
 
         fun setIsNewUser(isNew: Boolean) {
-            isNewUser = isNew
+            preferencesUpdatedAt = if (isNew) {
+                System.currentTimeMillis()
+            } else {
+                System.currentTimeMillis() - 120_000L
+            }
         }
-
-        suspend fun isNewUser(): Boolean = isNewUser
 
         override suspend fun getUserPreferences(): Result<UserPreferences> {
             wasGetPreferencesCalled = true
-            return Result.success(defaultPreferences)
+            return Result.success(currentPreferences())
         }
 
-        override fun observeUserPreferences(): Flow<UserPreferences> = flowOf(defaultPreferences)
+        override fun observeUserPreferences(): Flow<UserPreferences> = flowOf(currentPreferences())
 
         override suspend fun saveUserPreferences(preferences: UserPreferences): Result<Unit> = Result.success(Unit)
 
