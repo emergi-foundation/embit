@@ -216,7 +216,7 @@ class FakeBatteryRepository : IBatteryRepository {
         return Result.success(0L)
     }
 
-    override suspend fun markReadingsAsSynced(readingIds: List<Long>, syncTimestamp: Long): Result<Unit> {
+    override suspend fun markReadingsAsSynced(clientUuids: List<String>, syncTimestamp: Long): Result<Unit> {
         return Result.success(Unit)
     }
 

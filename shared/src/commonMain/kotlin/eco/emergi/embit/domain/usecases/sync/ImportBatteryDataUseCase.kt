@@ -159,7 +159,8 @@ private fun SyncableBatteryReading.toBatteryReading(): BatteryReading {
         amperageMicroamps = this.amperageMicroamps,
         temperatureCelsius = this.temperatureCelsius,
         batteryPercentage = this.batteryPercentage,
-        batteryState = parseBatteryState(this.batteryStateType)
+        batteryState = parseBatteryState(this.batteryStateType),
+        clientUuid = this.clientUuid
     )
 }
 

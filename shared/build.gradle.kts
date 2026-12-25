@@ -102,6 +102,7 @@ kotlin {
             dependencies {
                 implementation(libs.mockk)
                 implementation(libs.turbine)
+                implementation(libs.sqldelight.sqlite.driver)
             }
         }
 
