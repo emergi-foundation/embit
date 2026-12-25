@@ -145,7 +145,8 @@ class FakeBatteryRepository : IBatteryRepository {
 
         val dataPoints = relevant
             .groupBy { (it.timestamp.toEpochMilliseconds() - start.toEpochMilliseconds()) / intervalMillis }
-            .toSortedMap()
+            .entries
+            .sortedBy { it.key }
             .map { (bucket, bucketReadings) ->
                 BatteryDataPoint(
                     timestamp = start + (bucket * intervalMillis).milliseconds,

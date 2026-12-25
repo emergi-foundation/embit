@@ -2,6 +2,11 @@ package eco.emergi.embit.domain.api.providers
 
 import eco.emergi.embit.domain.models.*
 import eco.emergi.embit.domain.repositories.IGridDataProvider
+import kotlinx.datetime.Clock
+import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import kotlin.random.Random
 
 /**
  * WattTime API provider for real-time grid emissions data
@@ -62,39 +67,40 @@ class WattTimeProvider(
      * Based on typical grid behavior patterns
      */
     private fun generatePlaceholderGridStatus(location: String): GridStatus {
-        val hour = java.time.LocalTime.now().hour
-        val isWeekend = java.time.DayOfWeek.from(java.time.LocalDateTime.now()).value >= 6
+        val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+        val hour = now.hour
+        val isWeekend = now.dayOfWeek == DayOfWeek.SATURDAY || now.dayOfWeek == DayOfWeek.SUNDAY
 
         // Simulate renewable percentage based on time and region
         val renewablePercentage = when {
             location.contains("CAISO") -> {
                 // California has high solar during day
                 when (hour) {
-                    in 10..16 -> 70.0 + (Math.random() * 15)  // Peak solar
-                    in 7..9, in 17..19 -> 45.0 + (Math.random() * 20)
-                    else -> 20.0 + (Math.random() * 15)
+                    in 10..16 -> 70.0 + (Random.nextDouble() * 15)  // Peak solar
+                    in 7..9, in 17..19 -> 45.0 + (Random.nextDouble() * 20)
+                    else -> 20.0 + (Random.nextDouble() * 15)
                 }
             }
             location.contains("ERCOT") -> {
                 // Texas has mix of wind and solar
                 when (hour) {
-                    in 10..16 -> 55.0 + (Math.random() * 20)  // Solar peak
-                    in 0..5 -> 50.0 + (Math.random() * 15)    // Wind overnight
-                    else -> 35.0 + (Math.random() * 15)
+                    in 10..16 -> 55.0 + (Random.nextDouble() * 20)  // Solar peak
+                    in 0..5 -> 50.0 + (Random.nextDouble() * 15)    // Wind overnight
+                    else -> 35.0 + (Random.nextDouble() * 15)
                 }
             }
             location.contains("PJM") -> {
                 // Mid-Atlantic: moderate renewables
                 when (hour) {
-                    in 11..15 -> 35.0 + (Math.random() * 15)
-                    else -> 20.0 + (Math.random() * 10)
+                    in 11..15 -> 35.0 + (Random.nextDouble() * 15)
+                    else -> 20.0 + (Random.nextDouble() * 10)
                 }
             }
             else -> {
                 // Default pattern
                 when (hour) {
-                    in 10..16 -> 45.0 + (Math.random() * 20)
-                    else -> 25.0 + (Math.random() * 15)
+                    in 10..16 -> 45.0 + (Random.nextDouble() * 20)
+                    else -> 25.0 + (Random.nextDouble() * 15)
                 }
             }
         }
@@ -124,15 +130,15 @@ class WattTimeProvider(
         // Pricing follows grid stress and renewable availability
         val (pricingTier, pricePerKwh) = when {
             gridStress == GridStressLevel.HIGH && renewablePercentage < 40 ->
-                PricingTier.ON_PEAK to (15.0 + Math.random() * 5)
+                PricingTier.ON_PEAK to (15.0 + Random.nextDouble() * 5)
             hour in 10..16 && renewablePercentage > 60 ->
-                PricingTier.OFF_PEAK to (8.0 + Math.random() * 2)
+                PricingTier.OFF_PEAK to (8.0 + Random.nextDouble() * 2)
             else ->
-                PricingTier.MID_PEAK to (11.0 + Math.random() * 3)
+                PricingTier.MID_PEAK to (11.0 + Random.nextDouble() * 3)
         }
 
         return GridStatus(
-            timestamp = System.currentTimeMillis(),
+            timestamp = Clock.System.now().toEpochMilliseconds(),
             stressLevel = gridStress,
             carbonIntensity = carbonIntensity,
             pricing = GridPricing(

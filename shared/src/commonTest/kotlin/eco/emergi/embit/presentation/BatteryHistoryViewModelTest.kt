@@ -52,7 +52,7 @@ class BatteryHistoryViewModelTest {
     }
 
     @Test
-    fun `initial state is Loading`() = runTest {
+    fun initialStateIsLoading() = runTest {
         val viewModel = createViewModel()
 
         // Initial state should be Loading
@@ -61,7 +61,7 @@ class BatteryHistoryViewModelTest {
     }
 
     @Test
-    fun `loads DAY period by default on init`() = runTest {
+    fun loadsDAYPeriodByDefaultOnInit() = runTest {
         // Given: Repository with data
         val readings = TestDataFactory.createReadingsOverTime(
             count = 96, // 24 hours of data (every 15 min)
@@ -81,7 +81,7 @@ class BatteryHistoryViewModelTest {
     }
 
     @Test
-    fun `loadHistory changes selected period`() = runTest {
+    fun loadhistoryChangesSelectedPeriod() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -94,7 +94,7 @@ class BatteryHistoryViewModelTest {
     }
 
     @Test
-    fun `loadHistory with data shows Success state`() = runTest {
+    fun loadhistoryWithDataShowsSuccessState() = runTest {
         // Given: Repository with week of data
         val readings = TestDataFactory.createReadingsOverTime(
             count = 672, // 7 days * 96 readings/day
@@ -117,7 +117,7 @@ class BatteryHistoryViewModelTest {
     }
 
     @Test
-    fun `loadHistory without data shows Error state`() = runTest {
+    fun loadhistoryWithoutDataShowsErrorState() = runTest {
         // Given: Empty repository
 
         // When: Loading history
@@ -133,7 +133,7 @@ class BatteryHistoryViewModelTest {
     }
 
     @Test
-    fun `loadCustomRange loads specific time period`() = runTest {
+    fun loadcustomrangeLoadsSpecificTimePeriod() = runTest {
         // Given: Repository with data across multiple days
         val now = Clock.System.now()
         val start = now - 3.days
@@ -157,7 +157,7 @@ class BatteryHistoryViewModelTest {
     }
 
     @Test
-    fun `state transitions from Loading to Success`() = runTest {
+    fun stateTransitionsFromLoadingToSuccess() = runTest {
         // Given: Repository with data
         val readings = TestDataFactory.createReadingsOverTime(count = 100)
         fakeRepository.addReadings(*readings.toTypedArray())
@@ -175,7 +175,7 @@ class BatteryHistoryViewModelTest {
     }
 
     @Test
-    fun `switching periods triggers new data load`() = runTest {
+    fun switchingPeriodsTriggersNewDataLoad() = runTest {
         // Given: ViewModel with initial data
         val readings = TestDataFactory.createReadingsOverTime(
             count = 672,
@@ -201,7 +201,7 @@ class BatteryHistoryViewModelTest {
     }
 
     @Test
-    fun `Success state contains all expected data`() = runTest {
+    fun successStateContainsAllExpectedData() = runTest {
         // Given: Repository with comprehensive data
         val readings = TestDataFactory.createReadingsOverTime(
             count = 96,
@@ -224,7 +224,7 @@ class BatteryHistoryViewModelTest {
     }
 
     @Test
-    fun `all time periods can be loaded`() = runTest {
+    fun allTimePeriodsCanBeLoaded() = runTest {
         // Given: Repository with 30 days of data
         val readings = TestDataFactory.createReadingsOverTime(
             count = 2880, // 30 days * 96 readings/day

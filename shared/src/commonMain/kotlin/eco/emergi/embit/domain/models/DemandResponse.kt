@@ -1,5 +1,6 @@
 package eco.emergi.embit.domain.models
 
+import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
 
 /**
@@ -20,7 +21,7 @@ data class DemandResponseEvent(
 
     val isActive: Boolean
         get() {
-            val now = System.currentTimeMillis()
+            val now = Clock.System.now().toEpochMilliseconds()
             return now in startTime..endTime
         }
 }

@@ -138,7 +138,7 @@ class GetChargingAnalyticsUseCase(
                     priority = RecommendationPriority.HIGH,
                     title = "Optimize charging timing",
                     description = "Only ${optimalPercentage.toInt()}% of your charging sessions occur during optimal times. " +
-                            "Charging during off-peak hours could save you $${String.format("%.2f", potentialSavings)}.",
+                            "Charging during off-peak hours could save you $${formatDecimal(potentialSavings, 2)}.",
                     action = "Enable smart charging notifications to get alerts for optimal charging times."
                 )
             )
@@ -163,7 +163,7 @@ class GetChargingAnalyticsUseCase(
                 ChargingRecommendation(
                     priority = RecommendationPriority.HIGH,
                     title = "Significant savings available",
-                    description = "You could have saved $${String.format("%.2f", potentialSavings)} by charging at better times.",
+                    description = "You could have saved $${formatDecimal(potentialSavings, 2)} by charging at better times.",
                     action = "Set up automatic charging schedules for off-peak hours."
                 )
             )
@@ -243,4 +243,25 @@ enum class RecommendationPriority {
     HIGH,
     MEDIUM,
     LOW
+}
+
+/**
+ * Multiplatform-compatible alternative to String.format()
+ */
+private fun formatDecimal(value: Double, decimalPlaces: Int): String {
+    val multiplier = when (decimalPlaces) {
+        0 -> 1.0
+        1 -> 10.0
+        2 -> 100.0
+        else -> 10.0
+    }
+    val rounded = kotlin.math.round(value * multiplier) / multiplier
+    return when (decimalPlaces) {
+        0 -> rounded.toInt().toString()
+        else -> {
+            val intPart = rounded.toInt()
+            val fracPart = ((rounded - intPart) * multiplier).toInt()
+            "$intPart.${fracPart.toString().padStart(decimalPlaces, '0')}"
+        }
+    }
 }

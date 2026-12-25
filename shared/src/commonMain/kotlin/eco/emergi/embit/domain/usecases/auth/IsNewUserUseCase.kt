@@ -1,6 +1,7 @@
 package eco.emergi.embit.domain.usecases.auth
 
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
+import kotlinx.datetime.Clock
 
 /**
  * Use case to determine if a user is signing in for the first time.
@@ -21,7 +22,7 @@ class IsNewUserUseCase(
             val result = userPreferencesRepository.getUserPreferences()
             result.getOrNull()?.let { prefs ->
                 // Check if preferences were just created (within last 60 seconds)
-                val now = System.currentTimeMillis()
+                val now = Clock.System.now().toEpochMilliseconds()
                 val timeDiff = now - prefs.updatedAt
                 timeDiff < 60_000L
             } ?: true // If Result failed, assume new user

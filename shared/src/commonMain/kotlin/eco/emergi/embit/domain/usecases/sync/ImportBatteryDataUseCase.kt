@@ -6,6 +6,7 @@ import eco.emergi.embit.domain.models.ChargingType
 import eco.emergi.embit.domain.models.SyncableBatteryReading
 import eco.emergi.embit.domain.repositories.IBatteryRepository
 import eco.emergi.embit.domain.repositories.ISyncRepository
+import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 
 /**
@@ -27,7 +28,7 @@ class ImportBatteryDataUseCase(
      */
     suspend operator fun invoke(
         startTimestamp: Long = 0,
-        endTimestamp: Long = System.currentTimeMillis(),
+        endTimestamp: Long = Clock.System.now().toEpochMilliseconds(),
         limit: Int = 1000,
         conflictStrategy: ConflictStrategy = ConflictStrategy.KEEP_NEWER
     ): ImportResult {

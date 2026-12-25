@@ -1,6 +1,7 @@
 package eco.emergi.embit.domain.usecases.sync
 
 import android.content.Context
+import eco.emergi.embit.domain.models.DeviceInfo
 import eco.emergi.embit.domain.models.SyncResult
 import eco.emergi.embit.domain.models.User
 import eco.emergi.embit.domain.repositories.IAuthRepository
@@ -8,8 +9,10 @@ import eco.emergi.embit.domain.repositories.IBatteryRepository
 import eco.emergi.embit.domain.repositories.ISyncRepository
 import io.mockk.coEvery
 import io.mockk.mockk
+import io.mockk.slot
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -94,5 +97,36 @@ class SyncBatteryDataUseCaseTest {
         assertTrue(result is SyncResult.Failure)
         val failureResult = result as SyncResult.Failure
         assertTrue(failureResult.error.contains("No current user"))
+    }
+
+    @Test
+    fun `getDeviceId never yields the literal string null`() = runTest {
+        // Given: User is authenticated and ready to sync. Build.MODEL and Build.DEVICE are
+        // null in this unit test environment (no Robolectric shadow for android.os.Build).
+        val testUser = User(
+            uid = "test-user-123",
+            email = "test@example.com",
+            displayName = "Test User"
+        )
+
+        val useCase = SyncBatteryDataUseCase(
+            syncRepository = mockSyncRepository,
+            batteryRepository = mockBatteryRepository,
+            authRepository = mockAuthRepository,
+            context = mockContext
+        )
+
+        val deviceInfoSlot = slot<DeviceInfo>()
+        coEvery { mockSyncRepository.isReadyToSync() } returns true
+        coEvery { mockAuthRepository.getCurrentUser() } returns testUser
+        coEvery { mockSyncRepository.registerDevice(capture(deviceInfoSlot)) } returns Result.success(Unit)
+        coEvery { mockBatteryRepository.getUnsyncedReadings(limit = any()) } returns Result.success(emptyList())
+
+        // When: Invoking sync, which registers the device
+        useCase()
+
+        // Then: The device id must fall back to a placeholder, never the literal "null"
+        val deviceId = deviceInfoSlot.captured.deviceId
+        assertFalse(deviceId.contains("null"), "deviceId should never contain the literal \"null\", was: $deviceId")
     }
 }

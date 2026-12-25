@@ -24,7 +24,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `null reading returns failure`() = runTest {
+    fun nullReadingReturnsFailure() = runTest {
         // Given: No current reading
         val result = useCase.invoke(null)
 
@@ -34,7 +34,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `high battery charging returns unplug recommendation`() = runTest {
+    fun highBatteryChargingReturnsUnplugRecommendation() = runTest {
         // Given: Charging at 96%
         val reading = createReading(batteryPercentage = 96, isCharging = true)
 
@@ -51,7 +51,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `medium battery charging returns consider unplugging`() = runTest {
+    fun mediumBatteryChargingReturnsConsiderUnplugging() = runTest {
         // Given: Charging at 87%
         val reading = createReading(batteryPercentage = 87, isCharging = true)
 
@@ -68,7 +68,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `low battery discharging returns charge soon`() = runTest {
+    fun lowBatteryDischargingReturnsChargeSoon() = runTest {
         // Given: Discharging at 14%
         val reading = createReading(batteryPercentage = 14, isCharging = false)
 
@@ -84,7 +84,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `medium low battery discharging suggests consider charging`() = runTest {
+    fun mediumLowBatteryDischargingSuggestsConsiderCharging() = runTest {
         // Given: Discharging at 23%
         val reading = createReading(batteryPercentage = 23, isCharging = false)
 
@@ -101,7 +101,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `high battery not charging returns no need to charge`() = runTest {
+    fun highBatteryNotChargingReturnsNoNeedToCharge() = runTest {
         // Given: Not charging at 90%
         val reading = createReading(batteryPercentage = 90, isCharging = false)
 
@@ -118,7 +118,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `very high temperature while charging returns critical warning`() = runTest {
+    fun veryHighTemperatureWhileChargingReturnsCriticalWarning() = runTest {
         // Given: Charging at high temperature
         val reading = createReading(
             batteryPercentage = 50,
@@ -138,7 +138,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `elevated temperature while charging returns cooling recommendation`() = runTest {
+    fun elevatedTemperatureWhileChargingReturnsCoolingRecommendation() = runTest {
         // Given: Charging at elevated temperature
         val reading = createReading(
             batteryPercentage = 50,
@@ -159,7 +159,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `warm temperature while charging suggests improvement`() = runTest {
+    fun warmTemperatureWhileChargingSuggestsImprovement() = runTest {
         // Given: Charging at warm temperature
         val reading = createReading(
             batteryPercentage = 50,
@@ -180,7 +180,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `cold temperature while charging warns about efficiency`() = runTest {
+    fun coldTemperatureWhileChargingWarnsAboutEfficiency() = runTest {
         // Given: Charging in cold
         val reading = createReading(
             batteryPercentage = 50,
@@ -201,7 +201,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `excessive charging frequency detected`() = runTest {
+    fun excessiveChargingFrequencyDetected() = runTest {
         // Given: Too many charge cycles
         val reading = createReading(batteryPercentage = 50, isCharging = true)
         repository.setStatistics(
@@ -222,7 +222,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `excessive charging time detected`() = runTest {
+    fun excessiveChargingTimeDetected() = runTest {
         // Given: Device plugged in too much (75% of time charging)
         val reading = createReading(batteryPercentage = 50, isCharging = false)
         val totalSeconds = 7 * 24 * 3600L // 7 days
@@ -245,7 +245,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `too few charges detected`() = runTest {
+    fun tooFewChargesDetected() = runTest {
         // Given: Letting battery drain too low
         val reading = createReading(batteryPercentage = 50, isCharging = false)
         repository.setStatistics(
@@ -266,7 +266,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `urgent count calculated correctly`() = runTest {
+    fun urgentCountCalculatedCorrectly() = runTest {
         // Given: Multiple urgent conditions
         val reading = createReading(
             batteryPercentage = 96, // Too high
@@ -284,7 +284,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `primary recommendation is highest priority`() = runTest {
+    fun primaryRecommendationIsHighestPriority() = runTest {
         // Given: Multiple recommendations with different priorities
         val reading = createReading(
             batteryPercentage = 96,
@@ -302,7 +302,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `recommendations include expected impact`() = runTest {
+    fun recommendationsIncludeExpectedImpact() = runTest {
         // Given: Any condition with recommendations
         val reading = createReading(batteryPercentage = 96, isCharging = true)
 
@@ -318,7 +318,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `good battery conditions produce minimal recommendations`() = runTest {
+    fun goodBatteryConditionsProduceMinimalRecommendations() = runTest {
         // Given: Ideal conditions
         val reading = createReading(
             batteryPercentage = 50,
@@ -347,7 +347,7 @@ class GenerateChargingRecommendationsUseCaseTest {
     }
 
     @Test
-    fun `multiple issues generate multiple recommendations`() = runTest {
+    fun multipleIssuesGenerateMultipleRecommendations() = runTest {
         // Given: Several problems
         val reading = createReading(
             batteryPercentage = 96,

@@ -91,10 +91,17 @@ class SyncBatteryDataUseCase(
     }
 
     /**
-     * Get a unique device identifier
+     * Get a unique device identifier.
+     *
+     * [Build.MODEL] and [Build.DEVICE] are declared non-null in the Android SDK, but can
+     * actually be null in test environments (no Robolectric shadow) - same caveat as
+     * [getDeviceName] - so they must be read as nullable here to avoid the literal string
+     * "null" ending up in the device id.
      */
     private fun getDeviceId(): String {
-        return "${Build.MODEL}_${Build.DEVICE}".replace(" ", "_")
+        val model: String? = Build.MODEL
+        val device: String? = Build.DEVICE
+        return "${model ?: UNKNOWN_DEVICE_MODEL}_${device ?: UNKNOWN_DEVICE_MODEL}".replace(" ", "_")
     }
 
     /**

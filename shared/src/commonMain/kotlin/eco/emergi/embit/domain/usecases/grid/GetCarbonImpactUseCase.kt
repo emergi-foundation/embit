@@ -3,6 +3,7 @@ package eco.emergi.embit.domain.usecases.grid
 import eco.emergi.embit.domain.models.CarbonImpact
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IGridDataRepository
+import kotlinx.datetime.Clock
 
 /**
  * Use case for getting user's carbon impact summary.
@@ -19,8 +20,8 @@ class GetCarbonImpactUseCase(
      * @return Result containing carbon impact summary
      */
     suspend operator fun invoke(
-        startTimestamp: Long = System.currentTimeMillis() - (30L * 24 * 60 * 60 * 1000),
-        endTimestamp: Long = System.currentTimeMillis()
+        startTimestamp: Long = Clock.System.now().toEpochMilliseconds() - (30L * 24 * 60 * 60 * 1000),
+        endTimestamp: Long = Clock.System.now().toEpochMilliseconds()
     ): Result<CarbonImpact> {
         val userId = authRepository.getCurrentUser()?.uid
             ?: return Result.failure(Exception("User not authenticated"))

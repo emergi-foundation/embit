@@ -27,14 +27,30 @@ class PredictBatteryLifeUseCase(
         val windowStart = now - SAMPLING_WINDOW
         val recentReadings = repository.getReadingsInRange(windowStart, now, limit = 100)
             .getOrNull() ?: emptyList()
+        val readingsSinceLastTransition = readingsInCurrentState(recentReadings, currentReading)
 
         val prediction = if (currentReading.isCharging) {
-            buildChargingPrediction(currentReading, recentReadings)
+            buildChargingPrediction(currentReading, readingsSinceLastTransition)
         } else {
-            buildDischargingPrediction(currentReading, recentReadings)
+            buildDischargingPrediction(currentReading, readingsSinceLastTransition)
         }
 
         return Result.success(prediction)
+    }
+
+    /**
+     * Keep only the readings taken after the most recent charging/discharging transition, so a
+     * stale trend from before the cable was plugged in (or pulled out) can't pollute the rate
+     * computed for the state the device is actually in right now.
+     */
+    private fun readingsInCurrentState(
+        readings: List<BatteryReading>,
+        current: BatteryReading
+    ): List<BatteryReading> {
+        val sorted = readings.sortedBy { it.timestamp }
+        val lastTransition = sorted.lastOrNull { it.isCharging != current.isCharging }
+            ?: return sorted
+        return sorted.filter { it.timestamp > lastTransition.timestamp }
     }
 
     private fun buildChargingPrediction(
