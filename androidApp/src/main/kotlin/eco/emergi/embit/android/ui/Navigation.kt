@@ -93,9 +93,7 @@ fun EmbitApp(
     // Determine if we should show bottom bar (hide on auth screens and onboarding)
     val showBottomBar = currentRoute !in listOf(
         Screen.Login.route,
-        Screen.SignUp.route,
         Screen.Profile.route,
-        Screen.ForgotPassword.route,
         Screen.PreferencesSetup.route,
         Screen.LocationPermission.route,
         Screen.AnalyticsConsent.route
@@ -202,12 +200,6 @@ fun EmbitApp(
                 }
                 LoginScreen(
                     analyticsManager = analyticsManager,
-                    onNavigateToSignUp = {
-                        navController.navigate(Screen.SignUp.route)
-                    },
-                    onNavigateToForgotPassword = {
-                        navController.navigate(Screen.ForgotPassword.route)
-                    },
                     onLoginSuccess = { isNewUser ->
                         if (isNewUser) {
                             navController.navigate(Screen.PreferencesSetup.route) {
@@ -218,23 +210,10 @@ fun EmbitApp(
                                 popUpTo(Screen.Login.route) { inclusive = true }
                             }
                         }
-                    }
-                )
-            }
-
-            composable(Screen.SignUp.route) {
-                LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("SignUp", "SignUpScreen")
-                }
-                SignUpScreen(
-                    analyticsManager = analyticsManager,
-                    onNavigateBack = {
-                        navController.popBackStack()
                     },
-                    onSignUpSuccess = { isNewUser ->
-                        // Always show preferences setup for new sign-ups
-                        navController.navigate(Screen.PreferencesSetup.route) {
-                            popUpTo(Screen.SignUp.route) { inclusive = true }
+                    onContinueLocalOnly = {
+                        navController.navigate(Screen.Monitor.route) {
+                            popUpTo(Screen.Login.route) { inclusive = true }
                         }
                     }
                 )
@@ -246,7 +225,7 @@ fun EmbitApp(
                 }
                 PreferencesSetupScreen(
                     onComplete = {
-                        // After preferences, request location permission
+                        // After preferences, pick a grid region
                         navController.navigate(Screen.LocationPermission.route) {
                             popUpTo(Screen.PreferencesSetup.route) { inclusive = true }
                         }
@@ -256,9 +235,9 @@ fun EmbitApp(
 
             composable(Screen.LocationPermission.route) {
                 LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("LocationPermission", "LocationPermissionScreen")
+                    analyticsManager.logScreenView("GridRegionPicker", "GridRegionPickerScreen")
                 }
-                LocationPermissionScreen(
+                GridRegionPickerScreen(
                     onComplete = {
                         navController.navigate(Screen.AnalyticsConsent.route) {
                             popUpTo(Screen.LocationPermission.route) { inclusive = true }
@@ -319,9 +298,7 @@ sealed class Screen(val route: String, val label: String = "", val icon: ImageVe
 
     // Auth screens (not in bottom nav)
     data object Login : Screen("login")
-    data object SignUp : Screen("signup")
     data object Profile : Screen("profile")
-    data object ForgotPassword : Screen("forgot_password")
     data object PreferencesSetup : Screen("preferences_setup")
     data object LocationPermission : Screen("location_permission")
     data object AnalyticsConsent : Screen("analytics_consent")
