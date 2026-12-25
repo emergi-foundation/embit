@@ -43,7 +43,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `initial state is Idle`() = runTest {
+    fun initialStateIsIdle() = runTest {
         val viewModel = createViewModel()
 
         // Initial UI state should be Idle
@@ -52,7 +52,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `loadDatabaseStats loads statistics on init`() = runTest {
+    fun loaddatabasestatsLoadsStatisticsOnInit() = runTest {
         // Given: Repository with readings
         val readings = TestDataFactory.createReadingsOverTime(count = 50)
         fakeRepository.addReadings(*readings.toTypedArray())
@@ -69,7 +69,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `exportData changes state to ExportingData`() = runTest {
+    fun exportdataChangesStateToExportingData() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -81,7 +81,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `exportData succeeds with ExportSuccess state`() = runTest {
+    fun exportdataSucceedsWithExportSuccessState() = runTest {
         // Given: Repository with data
         val readings = TestDataFactory.createReadingsOverTime(count = 10)
         fakeRepository.addReadings(*readings.toTypedArray())
@@ -102,7 +102,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `importData changes state to ImportingData`() = runTest {
+    fun importdataChangesStateToImportingData() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -114,7 +114,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `importData succeeds with ImportSuccess state`() = runTest {
+    fun importdataSucceedsWithImportSuccessState() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -131,7 +131,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `importData updates database stats after success`() = runTest {
+    fun importdataUpdatesDatabaseStatsAfterSuccess() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -149,7 +149,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `cleanupOldData changes state to CleaningData`() = runTest {
+    fun cleanupolddataChangesStateToCleaningData() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -161,7 +161,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `cleanupOldData succeeds with CleanupSuccess state`() = runTest {
+    fun cleanupolddataSucceedsWithCleanupSuccessState() = runTest {
         // Given: Repository with data
         val readings = TestDataFactory.createReadingsOverTime(count = 100)
         fakeRepository.addReadings(*readings.toTypedArray())
@@ -182,7 +182,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `clearAllData clears all readings`() = runTest {
+    fun clearalldataClearsAllReadings() = runTest {
         // Given: Repository with data
         val readings = TestDataFactory.createReadingsOverTime(count = 50)
         fakeRepository.addReadings(*readings.toTypedArray())
@@ -200,7 +200,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `resetState returns to Idle`() = runTest {
+    fun resetstateReturnsToIdle() = runTest {
         val viewModel = createViewModel()
 
         // Given: ViewModel in some other state
@@ -215,7 +215,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `multiple export operations work correctly`() = runTest {
+    fun multipleExportOperationsWorkCorrectly() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -235,7 +235,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `state transitions correctly through export lifecycle`() = runTest {
+    fun stateTransitionsCorrectlyThroughExportLifecycle() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -256,7 +256,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `database stats format is correct`() = runTest {
+    fun databaseStatsFormatIsCorrect() = runTest {
         // Given: Repository with data
         val readings = TestDataFactory.createReadingsOverTime(count = 123)
         fakeRepository.addReadings(*readings.toTypedArray())
@@ -273,7 +273,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `empty database shows zero stats`() = runTest {
+    fun emptyDatabaseShowsZeroStats() = runTest {
         // Given: Empty repository
 
         // When: Loading stats

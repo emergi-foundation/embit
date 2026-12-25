@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Fake implementation of IBatteryRepository for testing.
@@ -135,8 +136,28 @@ class FakeBatteryRepository : IBatteryRepository {
         end: Instant,
         interval: Long
     ): Result<List<BatteryDataPoint>> {
-        // Return empty list for fake implementation
-        return Result.success(emptyList())
+        if (shouldFailGetReadings) {
+            return Result.failure(Exception("Get data points failed"))
+        }
+
+        val intervalMillis = interval * 1000L
+        val relevant = readings.filter { it.timestamp in start..end }
+
+        val dataPoints = relevant
+            .groupBy { (it.timestamp.toEpochMilliseconds() - start.toEpochMilliseconds()) / intervalMillis }
+            .entries
+            .sortedBy { it.key }
+            .map { (bucket, bucketReadings) ->
+                BatteryDataPoint(
+                    timestamp = start + (bucket * intervalMillis).milliseconds,
+                    value = bucketReadings.map {
+                        it.voltageMillivolts * it.amperageMicroamps / 1000.0
+                    }.average(),
+                    label = null
+                )
+            }
+
+        return Result.success(dataPoints)
     }
 
     override suspend fun calculateBatteryHealth(): Result<BatteryHealth> {

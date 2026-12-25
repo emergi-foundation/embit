@@ -81,7 +81,7 @@ class SyncBatteryDataUseCase(
         val deviceInfo = DeviceInfo(
             deviceId = getDeviceId(),
             deviceName = getDeviceName(),
-            deviceModel = Build.MODEL,
+            deviceModel = Build.MODEL ?: UNKNOWN_DEVICE_MODEL,
             osVersion = "Android ${Build.VERSION.RELEASE}",
             appVersion = getAppVersion(),
             lastActiveTimestamp = System.currentTimeMillis()
@@ -91,23 +91,32 @@ class SyncBatteryDataUseCase(
     }
 
     /**
-     * Get a unique device identifier
+     * Get a unique device identifier.
+     *
+     * [Build.MODEL] and [Build.DEVICE] are declared non-null in the Android SDK, but can
+     * actually be null in test environments (no Robolectric shadow) - same caveat as
+     * [getDeviceName] - so they must be read as nullable here to avoid the literal string
+     * "null" ending up in the device id.
      */
     private fun getDeviceId(): String {
-        return "${Build.MODEL}_${Build.DEVICE}".replace(" ", "_")
+        val model: String? = Build.MODEL
+        val device: String? = Build.DEVICE
+        return "${model ?: UNKNOWN_DEVICE_MODEL}_${device ?: UNKNOWN_DEVICE_MODEL}".replace(" ", "_")
     }
 
     /**
-     * Get a user-friendly device name
+     * Get a user-friendly device name.
+     *
+     * [Build.MANUFACTURER] and [Build.MODEL] are declared non-null in the Android SDK, but can
+     * actually be null in test environments (no Robolectric shadow), so they must be read as
+     * nullable here to avoid an NPE when registering the device.
      */
     private fun getDeviceName(): String {
-        val manufacturer = Build.MANUFACTURER
-        val model = Build.MODEL
-        return if (model.startsWith(manufacturer)) {
-            model
-        } else {
-            "$manufacturer $model"
-        }
+        val manufacturer: String? = Build.MANUFACTURER
+        val model: String? = Build.MODEL
+        if (model == null) return manufacturer ?: UNKNOWN_DEVICE_MODEL
+        if (manufacturer == null || model.startsWith(manufacturer)) return model
+        return "$manufacturer $model"
     }
 
     /**
@@ -120,5 +129,9 @@ class SyncBatteryDataUseCase(
         } catch (e: Exception) {
             "Unknown"
         }
+    }
+
+    private companion object {
+        const val UNKNOWN_DEVICE_MODEL = "Unknown"
     }
 }

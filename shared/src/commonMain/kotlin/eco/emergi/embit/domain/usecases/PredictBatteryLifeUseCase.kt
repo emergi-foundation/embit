@@ -1,9 +1,10 @@
 package eco.emergi.embit.domain.usecases
 
 import eco.emergi.embit.domain.models.BatteryReading
+import eco.emergi.embit.domain.models.BatteryState
+import eco.emergi.embit.domain.models.ChargingType
 import eco.emergi.embit.domain.repositories.IBatteryRepository
 import kotlinx.datetime.Clock
-import kotlinx.datetime.Instant
 import kotlin.time.Duration.Companion.hours
 
 /**
@@ -22,123 +23,120 @@ class PredictBatteryLifeUseCase(
             return Result.failure(Exception("No current battery reading available"))
         }
 
-        // If charging, predict time to full charge
-        if (currentReading.isCharging) {
-            val timeToFull = predictTimeToFullCharge(currentReading)
-            return Result.success(
-                BatteryLifePrediction(
-                    isCharging = true,
-                    hoursRemaining = timeToFull,
-                    percentagePerHour = calculateChargingRate(currentReading),
-                    confidenceLevel = ConfidenceLevel.MEDIUM,
-                    basedOnMinutes = 60
-                )
-            )
-        }
-
-        // If discharging, predict time until battery depleted
         val now = Clock.System.now()
-        val oneHourAgo = now - 1.hours
-
-        // Get recent readings to calculate discharge rate
-        val recentReadings = repository.getReadingsInRange(oneHourAgo, now, limit = 100)
+        val windowStart = now - SAMPLING_WINDOW
+        val recentReadings = repository.getReadingsInRange(windowStart, now, limit = 100)
             .getOrNull() ?: emptyList()
+        val readingsSinceLastTransition = readingsInCurrentState(recentReadings, currentReading)
 
-        if (recentReadings.size < 5) {
-            // Not enough data for accurate prediction, use simple estimate
-            return Result.success(
-                BatteryLifePrediction(
-                    isCharging = false,
-                    hoursRemaining = estimateSimpleDischargeTime(currentReading),
-                    percentagePerHour = -15.0, // Rough estimate
-                    confidenceLevel = ConfidenceLevel.LOW,
-                    basedOnMinutes = 5
-                )
-            )
-        }
-
-        // Calculate average discharge rate
-        val dischargeRate = calculateDischargeRate(recentReadings)
-        val hoursRemaining = if (dischargeRate > 0) {
-            currentReading.batteryPercentage / dischargeRate
+        val prediction = if (currentReading.isCharging) {
+            buildChargingPrediction(currentReading, readingsSinceLastTransition)
         } else {
-            8.0 // Default if no discharge detected
+            buildDischargingPrediction(currentReading, readingsSinceLastTransition)
         }
 
-        // Confidence based on data quality
-        val confidence = when {
-            recentReadings.size >= 30 -> ConfidenceLevel.HIGH
-            recentReadings.size >= 15 -> ConfidenceLevel.MEDIUM
-            else -> ConfidenceLevel.LOW
-        }
+        return Result.success(prediction)
+    }
 
-        return Result.success(
-            BatteryLifePrediction(
-                isCharging = false,
-                hoursRemaining = hoursRemaining.coerceIn(0.1, 48.0),
-                percentagePerHour = -dischargeRate,
-                confidenceLevel = confidence,
-                basedOnMinutes = recentReadings.size
-            )
+    /**
+     * Keep only the readings taken after the most recent charging/discharging transition, so a
+     * stale trend from before the cable was plugged in (or pulled out) can't pollute the rate
+     * computed for the state the device is actually in right now.
+     */
+    private fun readingsInCurrentState(
+        readings: List<BatteryReading>,
+        current: BatteryReading
+    ): List<BatteryReading> {
+        val sorted = readings.sortedBy { it.timestamp }
+        val lastTransition = sorted.lastOrNull { it.isCharging != current.isCharging }
+            ?: return sorted
+        return sorted.filter { it.timestamp > lastTransition.timestamp }
+    }
+
+    private fun buildChargingPrediction(
+        current: BatteryReading,
+        readings: List<BatteryReading>
+    ): BatteryLifePrediction {
+        val observedRate = rateOfChangePerHour(readings)
+        val rate = observedRate?.takeIf { it > 0.0 } ?: fallbackChargingRate(current)
+        val remainingPercentage = 100 - current.batteryPercentage
+        val hoursRemaining = (remainingPercentage / rate).coerceIn(0.1, 24.0)
+
+        return BatteryLifePrediction(
+            isCharging = true,
+            hoursRemaining = hoursRemaining,
+            percentagePerHour = rate,
+            confidenceLevel = confidenceForSampleSize(readings.size),
+            basedOnMinutes = elapsedMinutes(readings)
         )
     }
 
-    private fun predictTimeToFullCharge(reading: BatteryReading): Double {
-        val remainingPercentage = 100 - reading.batteryPercentage
+    private fun buildDischargingPrediction(
+        current: BatteryReading,
+        readings: List<BatteryReading>
+    ): BatteryLifePrediction {
+        val observedRate = rateOfChangePerHour(readings)
+        val dischargeRate = observedRate?.let { -it }
 
-        // Estimate charging rate based on charging type and current
-        val estimatedChargingRatePerHour = when (reading.batteryState) {
-            is eco.emergi.embit.domain.models.BatteryState.Charging -> {
-                when (reading.batteryState.chargingType) {
-                    eco.emergi.embit.domain.models.ChargingType.AC -> 45.0 // Fast charging
-                    eco.emergi.embit.domain.models.ChargingType.USB -> 25.0 // Slow charging
-                    eco.emergi.embit.domain.models.ChargingType.WIRELESS -> 30.0 // Medium
-                    else -> 35.0 // Unknown, assume medium
-                }
-            }
-            else -> 35.0
+        val (hoursRemaining, percentagePerHour) = when {
+            dischargeRate == null ->
+                estimateSimpleDischargeTime(current) to FALLBACK_DISCHARGE_RATE
+            dischargeRate <= MINIMAL_DRAIN_THRESHOLD ->
+                VERY_LONG_HOURS to 0.0
+            else ->
+                (current.batteryPercentage / dischargeRate).coerceIn(0.0, 48.0) to -dischargeRate
         }
 
-        // Charging slows down significantly above 80%
-        val adjustedRate = if (reading.batteryPercentage > 80) {
-            estimatedChargingRatePerHour * 0.5
-        } else if (reading.batteryPercentage > 90) {
-            estimatedChargingRatePerHour * 0.3
-        } else {
-            estimatedChargingRatePerHour
-        }
-
-        return (remainingPercentage / adjustedRate).coerceIn(0.1, 6.0)
+        return BatteryLifePrediction(
+            isCharging = false,
+            hoursRemaining = hoursRemaining,
+            percentagePerHour = percentagePerHour,
+            confidenceLevel = confidenceForSampleSize(readings.size),
+            basedOnMinutes = elapsedMinutes(readings)
+        )
     }
 
-    private fun calculateChargingRate(reading: BatteryReading): Double {
-        return when (reading.batteryState) {
-            is eco.emergi.embit.domain.models.BatteryState.Charging -> {
-                when (reading.batteryState.chargingType) {
-                    eco.emergi.embit.domain.models.ChargingType.AC -> 45.0
-                    eco.emergi.embit.domain.models.ChargingType.USB -> 25.0
-                    eco.emergi.embit.domain.models.ChargingType.WIRELESS -> 30.0
-                    else -> 35.0
-                }
-            }
-            else -> 0.0
-        }
+    /**
+     * Average %/hour change across the sampling window (positive = gaining charge).
+     * Null when there are too few readings, or too little elapsed time, to trust it.
+     */
+    private fun rateOfChangePerHour(readings: List<BatteryReading>): Double? {
+        if (readings.size < 2) return null
+
+        val sorted = readings.sortedBy { it.timestamp }
+        val first = sorted.first()
+        val last = sorted.last()
+        val elapsedHours = (last.timestamp - first.timestamp).inWholeSeconds / 3600.0
+        if (elapsedHours <= 0.0) return null
+
+        return (last.batteryPercentage - first.batteryPercentage) / elapsedHours
     }
 
-    private fun calculateDischargeRate(readings: List<BatteryReading>): Double {
-        if (readings.size < 2) return 15.0 // Default ~6-7 hours battery life
+    /** Time span, in minutes, covered by the sampling window used for the prediction. */
+    private fun elapsedMinutes(readings: List<BatteryReading>): Int {
+        if (readings.size < 2) return 0
+        val sorted = readings.sortedBy { it.timestamp }
+        return (sorted.last().timestamp - sorted.first().timestamp).inWholeMinutes.toInt()
+    }
 
-        val sortedReadings = readings.sortedBy { it.timestamp }
-        val firstReading = sortedReadings.first()
-        val lastReading = sortedReadings.last()
+    private fun confidenceForSampleSize(sampleSize: Int): ConfidenceLevel = when {
+        sampleSize >= HIGH_CONFIDENCE_SAMPLE_SIZE -> ConfidenceLevel.HIGH
+        sampleSize >= MEDIUM_CONFIDENCE_SAMPLE_SIZE -> ConfidenceLevel.MEDIUM
+        else -> ConfidenceLevel.LOW
+    }
 
-        val percentageDrop = firstReading.batteryPercentage - lastReading.batteryPercentage
-        val timeElapsedHours = (lastReading.timestamp - firstReading.timestamp).inWholeSeconds / 3600.0
-
-        return if (timeElapsedHours > 0 && percentageDrop > 0) {
-            percentageDrop / timeElapsedHours
+    /** Charging-type-based estimate used only when there isn't enough history to measure a real rate. */
+    private fun fallbackChargingRate(reading: BatteryReading): Double {
+        val state = reading.batteryState
+        return if (state is BatteryState.Charging) {
+            when (state.chargingType) {
+                ChargingType.AC -> 45.0 // Fast charging
+                ChargingType.USB -> 25.0 // Slow charging
+                ChargingType.WIRELESS -> 30.0 // Medium
+                else -> 35.0 // Unknown, assume medium
+            }
         } else {
-            15.0 // Default
+            35.0
         }
     }
 
@@ -155,6 +153,18 @@ class PredictBatteryLifeUseCase(
         } else {
             8.0 // Default ~8 hours
         }
+    }
+
+    companion object {
+        // Wide enough that a reading sampled "an hour ago" by a caller never lands right on the
+        // window edge, where it could be pushed out by the small amount of real time that elapses
+        // between when the data was read and when this use case takes its own Clock.System.now().
+        private val SAMPLING_WINDOW = 3.hours
+        private const val MINIMAL_DRAIN_THRESHOLD = 0.01
+        private const val VERY_LONG_HOURS = 999.0
+        private const val FALLBACK_DISCHARGE_RATE = -15.0
+        private const val MEDIUM_CONFIDENCE_SAMPLE_SIZE = 3
+        private const val HIGH_CONFIDENCE_SAMPLE_SIZE = 10
     }
 }
 
@@ -197,7 +207,7 @@ data class BatteryLifePrediction(
  * Confidence level for predictions
  */
 enum class ConfidenceLevel {
-    LOW,    // < 15 minutes of data
-    MEDIUM, // 15-30 minutes of data
-    HIGH    // > 30 minutes of data
+    LOW,    // fewer than 3 readings in the sampling window
+    MEDIUM, // 3-9 readings in the sampling window
+    HIGH    // 10+ readings in the sampling window
 }

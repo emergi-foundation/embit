@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
 class UserPreferencesTest {
 
     @Test
-    fun `test VPP participation defaults to ON in data class`() {
+    fun testVPPParticipationDefaultsToONInDataClass() {
         val userId = "test-user-123"
         val prefs = UserPreferences(userId = userId)
 
@@ -27,7 +27,7 @@ class UserPreferencesTest {
     }
 
     @Test
-    fun `test default preferences have VPP enabled`() {
+    fun testDefaultPreferencesHaveVPPEnabled() {
         val userId = "test-user-123"
         val prefs = UserPreferences.default(userId)
 
@@ -38,7 +38,7 @@ class UserPreferencesTest {
     }
 
     @Test
-    fun `test Firestore map includes vppParticipationEnabled`() {
+    fun testFirestoreMapIncludesVppParticipationEnabled() {
         val userId = "test-user-123"
         val prefs = UserPreferences(
             userId = userId,
@@ -59,7 +59,7 @@ class UserPreferencesTest {
     }
 
     @Test
-    fun `test Firestore deserialization defaults to true when field missing`() {
+    fun testFirestoreDeserializationDefaultsToTrueWhenFieldMissing() {
         val firestoreData = mapOf(
             "userId" to "test-user-123",
             "location" to "CAISO_NORTH",
@@ -76,7 +76,7 @@ class UserPreferencesTest {
     }
 
     @Test
-    fun `test Firestore deserialization preserves explicit false value`() {
+    fun testFirestoreDeserializationPreservesExplicitFalseValue() {
         val firestoreData = mapOf(
             "userId" to "test-user-123",
             "location" to "CAISO_NORTH",
@@ -94,7 +94,7 @@ class UserPreferencesTest {
     }
 
     @Test
-    fun `test Firestore deserialization preserves explicit true value`() {
+    fun testFirestoreDeserializationPreservesExplicitTrueValue() {
         val firestoreData = mapOf(
             "userId" to "test-user-123",
             "location" to "CAISO_NORTH",
@@ -111,7 +111,7 @@ class UserPreferencesTest {
     }
 
     @Test
-    fun `test VPP can be disabled via copy`() {
+    fun testVPPCanBeDisabledViaCopy() {
         val userId = "test-user-123"
         val prefs = UserPreferences.default(userId)
 
@@ -127,7 +127,7 @@ class UserPreferencesTest {
     }
 
     @Test
-    fun `test VPP can be enabled via copy`() {
+    fun testVPPCanBeEnabledViaCopy() {
         val userId = "test-user-123"
         val prefs = UserPreferences(
             userId = userId,
@@ -145,7 +145,7 @@ class UserPreferencesTest {
     }
 
     @Test
-    fun `test default location is CAISO_NORTH`() {
+    fun testDefaultLocationIsCAISONORTH() {
         val userId = "test-user-123"
         val prefs = UserPreferences.default(userId)
 
@@ -157,7 +157,7 @@ class UserPreferencesTest {
     }
 
     @Test
-    fun `test default energy product is STANDARD_GRID`() {
+    fun testDefaultEnergyProductIsSTANDARDGRID() {
         val userId = "test-user-123"
         val prefs = UserPreferences.default(userId)
 

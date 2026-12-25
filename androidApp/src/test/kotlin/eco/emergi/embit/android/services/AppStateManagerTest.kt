@@ -7,7 +7,9 @@ import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
 import io.mockk.*
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Before
@@ -26,9 +28,14 @@ import kotlin.test.assertEquals
  * - Sync uses correct parameters
  * - Success and failure cases are handled properly
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class AppStateManagerTest {
+
+    // Shared with AppStateManager's internal scope so initialize()'s background sync runs on the
+    // same virtual clock as the test and can be driven deterministically with advanceUntilIdle().
+    private val testDispatcher = StandardTestDispatcher()
 
     private lateinit var context: Context
     private lateinit var observeAuthStateUseCase: ObserveAuthStateUseCase
@@ -44,7 +51,8 @@ class AppStateManagerTest {
         appStateManager = AppStateManager(
             context = context,
             observeAuthStateUseCase = observeAuthStateUseCase,
-            bidirectionalSyncUseCase = bidirectionalSyncUseCase
+            bidirectionalSyncUseCase = bidirectionalSyncUseCase,
+            dispatcher = testDispatcher
         )
     }
 
@@ -54,7 +62,7 @@ class AppStateManagerTest {
     }
 
     @Test
-    fun `test automatic sync is triggered when user authenticates`() = runTest {
+    fun `test automatic sync is triggered when user authenticates`() = runTest(testDispatcher) {
         // Given: User is authenticated
         val user = User(
             uid = "test-user-123",
@@ -79,8 +87,8 @@ class AppStateManagerTest {
         // When: AppStateManager is initialized
         appStateManager.initialize()
 
-        // Wait for coroutine to complete
-        kotlinx.coroutines.delay(100)
+        // Wait for the background sync coroutine to complete
+        testDispatcher.scheduler.advanceUntilIdle()
 
         // Then: Sync should be triggered with correct parameters
         coVerify(exactly = 1) {
@@ -94,7 +102,7 @@ class AppStateManagerTest {
     }
 
     @Test
-    fun `test sync only runs once per session`() = runTest {
+    fun `test sync only runs once per session`() = runTest(testDispatcher) {
         // Given: User authenticates twice in same session
         val user = User(
             uid = "test-user-123",
@@ -119,8 +127,8 @@ class AppStateManagerTest {
         // When: AppStateManager is initialized
         appStateManager.initialize()
 
-        // Wait for coroutines to complete
-        kotlinx.coroutines.delay(200)
+        // Wait for both auth state emissions to be processed
+        testDispatcher.scheduler.advanceUntilIdle()
 
         // Then: Sync should only be triggered once
         coVerify(exactly = 1) {
@@ -129,7 +137,7 @@ class AppStateManagerTest {
     }
 
     @Test
-    fun `test sync handles failure gracefully`() = runTest {
+    fun `test sync handles failure gracefully`() = runTest(testDispatcher) {
         // Given: User is authenticated but sync fails
         val user = User(
             uid = "test-user-123",
@@ -146,8 +154,8 @@ class AppStateManagerTest {
         // When: AppStateManager is initialized
         appStateManager.initialize()
 
-        // Wait for coroutine to complete
-        kotlinx.coroutines.delay(100)
+        // Wait for the background sync coroutine to complete
+        testDispatcher.scheduler.advanceUntilIdle()
 
         // Then: Should not crash, just log error
         coVerify(exactly = 1) {
@@ -156,7 +164,7 @@ class AppStateManagerTest {
     }
 
     @Test
-    fun `test manual sync uses correct parameters`() = runTest {
+    fun `test manual sync uses correct parameters`() = runTest(testDispatcher) {
         // Given: Sync is configured
         coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns
                 BidirectionalSyncUseCase.BidirectionalSyncResult.Success(
@@ -191,7 +199,7 @@ class AppStateManagerTest {
     }
 
     @Test
-    fun `test unauthenticated state does not trigger sync`() = runTest {
+    fun `test unauthenticated state does not trigger sync`() = runTest(testDispatcher) {
         // Given: User is not authenticated
         val authState = AuthState.Unauthenticated
 
@@ -200,8 +208,8 @@ class AppStateManagerTest {
         // When: AppStateManager is initialized
         appStateManager.initialize()
 
-        // Wait for coroutine to complete
-        kotlinx.coroutines.delay(100)
+        // Wait for the auth state collection to complete
+        testDispatcher.scheduler.advanceUntilIdle()
 
         // Then: Sync should not be triggered
         coVerify(exactly = 0) {
@@ -210,7 +218,7 @@ class AppStateManagerTest {
     }
 
     @Test
-    fun `test loading state does not trigger sync`() = runTest {
+    fun `test loading state does not trigger sync`() = runTest(testDispatcher) {
         // Given: Auth state is loading
         val authState = AuthState.Loading
 
@@ -219,8 +227,8 @@ class AppStateManagerTest {
         // When: AppStateManager is initialized
         appStateManager.initialize()
 
-        // Wait for coroutine to complete
-        kotlinx.coroutines.delay(100)
+        // Wait for the auth state collection to complete
+        testDispatcher.scheduler.advanceUntilIdle()
 
         // Then: Sync should not be triggered
         coVerify(exactly = 0) {

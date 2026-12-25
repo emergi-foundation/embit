@@ -64,7 +64,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `initial state is Initial`() = runTest {
+    fun initialStateIsInitial() = runTest {
         val viewModel = createViewModel()
 
         // Initial UI state should be Initial
@@ -73,7 +73,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `observes auth state on init`() = runTest {
+    fun observesAuthStateOnInit() = runTest {
         // Given: Auth state is Authenticated
         val testUser = createTestUser()
         fakeAuthRepository.setCurrentUser(testUser)
@@ -93,7 +93,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `signIn with valid credentials shows Success state`() = runTest {
+    fun signinWithValidCredentialsShowsSuccessState() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -112,7 +112,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `signIn with invalid credentials shows Error state`() = runTest {
+    fun signinWithInvalidCredentialsShowsErrorState() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -130,7 +130,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `signUp creates account and shows Success state`() = runTest {
+    fun signupCreatesAccountAndShowsSuccessState() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -152,7 +152,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `signUp with existing email shows Error state`() = runTest {
+    fun signupWithExistingEmailShowsErrorState() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -170,7 +170,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `signInWithGoogle succeeds and sets isNewUser flag`() = runTest {
+    fun signinwithgoogleSucceedsAndSetsIsNewUserFlag() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -196,7 +196,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `signInWithGoogle with existing user does not set isNewUser flag`() = runTest {
+    fun signinwithgoogleWithExistingUserDoesNotSetIsNewUserFlag() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -214,7 +214,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `clearNewUserFlag resets flag`() = runTest {
+    fun clearnewuserflagResetsFlag() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -234,7 +234,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `signOut succeeds and shows Success state`() = runTest {
+    fun signoutSucceedsAndShowsSuccessState() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -252,7 +252,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `signOut failure shows Error state`() = runTest {
+    fun signoutFailureShowsErrorState() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -270,7 +270,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `sendPasswordReset succeeds and shows Success state`() = runTest {
+    fun sendpasswordresetSucceedsAndShowsSuccessState() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -288,7 +288,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `sendPasswordReset failure shows Error state`() = runTest {
+    fun sendpasswordresetFailureShowsErrorState() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -306,7 +306,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `getCurrentUser updates currentUser state`() = runTest {
+    fun getcurrentuserUpdatesCurrentUserState() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -323,7 +323,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `clearUiState resets to Initial`() = runTest {
+    fun clearuistateResetsToInitial() = runTest {
         val viewModel = createViewModel()
 
         // Given: ViewModel in Success state
@@ -340,7 +340,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `auth state transitions from Loading to Authenticated`() = runTest {
+    fun authStateTransitionsFromLoadingToAuthenticated() = runTest {
         val viewModel = createViewModel()
 
         // Initially Loading
@@ -358,7 +358,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `auth state error updates auth state`() = runTest {
+    fun authStateErrorUpdatesAuthState() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -474,24 +474,31 @@ class AuthViewModelTest {
 
     private class FakeUserPreferencesRepository : IUserPreferencesRepository {
         var wasGetPreferencesCalled = false
-        private var isNewUser: Boolean = false
-        private val defaultPreferences = UserPreferences(
+
+        // IsNewUserUseCase derives "new user" from how recently preferences were updated,
+        // so the fake must drive that signal through updatedAt rather than a separate flag.
+        private var preferencesUpdatedAt: Long = Clock.System.now().toEpochMilliseconds()
+
+        private fun currentPreferences() = UserPreferences(
             userId = "test-uid",
-            location = "CAISO_NORTH"
+            location = "CAISO_NORTH",
+            updatedAt = preferencesUpdatedAt
         )
 
         fun setIsNewUser(isNew: Boolean) {
-            isNewUser = isNew
+            preferencesUpdatedAt = if (isNew) {
+                Clock.System.now().toEpochMilliseconds()
+            } else {
+                Clock.System.now().toEpochMilliseconds() - 120_000L
+            }
         }
-
-        suspend fun isNewUser(): Boolean = isNewUser
 
         override suspend fun getUserPreferences(): Result<UserPreferences> {
             wasGetPreferencesCalled = true
-            return Result.success(defaultPreferences)
+            return Result.success(currentPreferences())
         }
 
-        override fun observeUserPreferences(): Flow<UserPreferences> = flowOf(defaultPreferences)
+        override fun observeUserPreferences(): Flow<UserPreferences> = flowOf(currentPreferences())
 
         override suspend fun saveUserPreferences(preferences: UserPreferences): Result<Unit> = Result.success(Unit)
 

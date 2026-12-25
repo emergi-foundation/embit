@@ -1,5 +1,6 @@
 package eco.emergi.embit.domain.models
 
+import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
 
 /**
@@ -26,7 +27,7 @@ data class UserPreferences(
     val vppParticipationEnabled: Boolean = true,  // Default ON for grid participation
     val theme: String = "system",
     val highContrastMode: Boolean = false,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = Clock.System.now().toEpochMilliseconds()
 ) {
     /**
      * Convert to Firestore map for storage
@@ -70,7 +71,7 @@ data class UserPreferences(
                 vppParticipationEnabled = data["vppParticipationEnabled"] as? Boolean ?: true,
                 theme = data["theme"] as? String ?: "system",
                 highContrastMode = data["highContrastMode"] as? Boolean ?: false,
-                updatedAt = (data["updatedAt"] as? Long) ?: System.currentTimeMillis()
+                updatedAt = (data["updatedAt"] as? Long) ?: Clock.System.now().toEpochMilliseconds()
             )
         }
     }

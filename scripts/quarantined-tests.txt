@@ -2,17 +2,3 @@
 # code as it stood at v2.2.3 (a0d46db). shared/ and androidApp/ build.gradle.kts exclude these from every Test task.
 # Card EMBIT-H5 fixes the code or the tests and EMPTIES this file; nothing may be added without a card.
 # One fully-qualified "Class.method name" per line.
-eco.emergi.embit.domain.usecases.PredictBatteryLifeUseCaseTest.charging prediction with steady rate
-eco.emergi.embit.domain.usecases.PredictBatteryLifeUseCaseTest.discharging prediction with steady rate
-eco.emergi.embit.domain.usecases.PredictBatteryLifeUseCaseTest.high confidence with many data points
-eco.emergi.embit.domain.usecases.PredictBatteryLifeUseCaseTest.prediction handles edge case of 0 percent
-eco.emergi.embit.domain.usecases.PredictBatteryLifeUseCaseTest.low confidence with minimal data
-eco.emergi.embit.domain.usecases.PredictBatteryLifeUseCaseTest.insufficient historical data returns low confidence
-eco.emergi.embit.domain.usecases.PredictBatteryLifeUseCaseTest.heavy usage detected correctly
-eco.emergi.embit.domain.usecases.PredictBatteryLifeUseCaseTest.zero rate returns very long time
-eco.emergi.embit.domain.usecases.sync.SyncBatteryDataUseCaseTest.should return success when sync is ready and user is authenticated
-eco.emergi.embit.presentation.AuthViewModelTest.signInWithGoogle with existing user does not set isNewUser flag
-eco.emergi.embit.presentation.BatteryHistoryViewModelTest.loadHistory with data shows Success state
-eco.emergi.embit.presentation.BatteryHistoryViewModelTest.Success state contains all expected data
-# androidApp — flaky: passes alone, fails under the full run (real-dispatcher race around delay(100) in runTest)
-eco.emergi.embit.android.services.AppStateManagerTest.test sync only runs once per session

@@ -44,7 +44,7 @@ class BatteryHealthViewModelTest {
     }
 
     @Test
-    fun `initial state is Loading`() = runTest {
+    fun initialStateIsLoading() = runTest {
         val viewModel = createViewModel()
 
         // Initial state should be Loading
@@ -53,7 +53,7 @@ class BatteryHealthViewModelTest {
     }
 
     @Test
-    fun `loadBatteryHealth with data shows Success state`() = runTest {
+    fun loadbatteryhealthWithDataShowsSuccessState() = runTest {
         // Given: Repository with battery readings
         val readings = TestDataFactory.createReadingsOverTime(
             count = 100,
@@ -75,7 +75,7 @@ class BatteryHealthViewModelTest {
     }
 
     @Test
-    fun `loadBatteryHealth without data shows Error state`() = runTest {
+    fun loadbatteryhealthWithoutDataShowsErrorState() = runTest {
         // Given: Empty repository (no readings, will cause health calculation to fail)
         fakeRepository.shouldFailCalculateStatistics = true
 
@@ -94,7 +94,7 @@ class BatteryHealthViewModelTest {
     }
 
     @Test
-    fun `refresh reloads battery health`() = runTest {
+    fun refreshReloadsBatteryHealth() = runTest {
         // Given: ViewModel with initial health
         val readings = TestDataFactory.createReadingsOverTime(count = 50)
         fakeRepository.addReadings(*readings.toTypedArray())
@@ -117,7 +117,7 @@ class BatteryHealthViewModelTest {
     }
 
     @Test
-    fun `Success state contains health and recommendations`() = runTest {
+    fun successStateContainsHealthAndRecommendations() = runTest {
         // Given: Repository with battery data
         val readings = TestDataFactory.createReadingsOverTime(
             count = 100,
@@ -141,7 +141,7 @@ class BatteryHealthViewModelTest {
     }
 
     @Test
-    fun `high temperature generates temperature warning`() = runTest {
+    fun highTemperatureGeneratesTemperatureWarning() = runTest {
         // Given: Readings with high temperature
         val hotReadings = List(50) { index ->
             TestDataFactory.createBatteryReading(
@@ -173,7 +173,7 @@ class BatteryHealthViewModelTest {
     }
 
     @Test
-    fun `excellent health status generates positive recommendation`() = runTest {
+    fun excellentHealthStatusGeneratesPositiveRecommendation() = runTest {
         // Given: Repository with data that yields excellent health
         val readings = TestDataFactory.createReadingsOverTime(
             count = 50,
@@ -206,7 +206,7 @@ class BatteryHealthViewModelTest {
     }
 
     @Test
-    fun `state transitions from Loading to Success`() = runTest {
+    fun stateTransitionsFromLoadingToSuccess() = runTest {
         // Given: Repository with data
         val readings = TestDataFactory.createReadingsOverTime(count = 30)
         fakeRepository.addReadings(*readings.toTypedArray())
@@ -224,7 +224,7 @@ class BatteryHealthViewModelTest {
     }
 
     @Test
-    fun `multiple refresh calls work correctly`() = runTest {
+    fun multipleRefreshCallsWorkCorrectly() = runTest {
         // Given: ViewModel with data
         val readings = TestDataFactory.createReadingsOverTime(count = 40)
         fakeRepository.addReadings(*readings.toTypedArray())
@@ -246,7 +246,7 @@ class BatteryHealthViewModelTest {
     }
 
     @Test
-    fun `health object contains expected fields`() = runTest {
+    fun healthObjectContainsExpectedFields() = runTest {
         // Given: Repository with data
         val readings = TestDataFactory.createReadingsOverTime(count = 60)
         fakeRepository.addReadings(*readings.toTypedArray())

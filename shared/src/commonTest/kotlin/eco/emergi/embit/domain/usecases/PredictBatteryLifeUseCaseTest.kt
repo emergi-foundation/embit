@@ -24,7 +24,7 @@ class PredictBatteryLifeUseCaseTest {
     }
 
     @Test
-    fun `null reading returns failure`() = runTest {
+    fun nullReadingReturnsFailure() = runTest {
         // Given: No current reading
         val result = useCase.invoke(null)
 
@@ -34,7 +34,7 @@ class PredictBatteryLifeUseCaseTest {
     }
 
     @Test
-    fun `charging prediction with steady rate`() = runTest {
+    fun chargingPredictionWithSteadyRate() = runTest {
         // Given: Charging at 10% per hour, currently at 50%
         val now = Clock.System.now()
         val currentReading = createReading(
@@ -65,7 +65,7 @@ class PredictBatteryLifeUseCaseTest {
     }
 
     @Test
-    fun `discharging prediction with steady rate`() = runTest {
+    fun dischargingPredictionWithSteadyRate() = runTest {
         // Given: Discharging at 20% per hour, currently at 60%
         val now = Clock.System.now()
         val currentReading = createReading(
@@ -95,7 +95,7 @@ class PredictBatteryLifeUseCaseTest {
     }
 
     @Test
-    fun `high confidence with many data points`() = runTest {
+    fun highConfidenceWithManyDataPoints() = runTest {
         // Given: Many readings over long period
         val now = Clock.System.now()
         val currentReading = createReading(now, 50, true)
@@ -121,7 +121,7 @@ class PredictBatteryLifeUseCaseTest {
     }
 
     @Test
-    fun `low confidence with minimal data`() = runTest {
+    fun lowConfidenceWithMinimalData() = runTest {
         // Given: Only 2 readings
         val now = Clock.System.now()
         val currentReading = createReading(now, 50, true)
@@ -144,7 +144,7 @@ class PredictBatteryLifeUseCaseTest {
     }
 
     @Test
-    fun `zero rate returns very long time`() = runTest {
+    fun zeroRateReturnsVeryLongTime() = runTest {
         // Given: Battery not changing (e.g., at 100% charged, idle)
         val now = Clock.System.now()
         val currentReading = createReading(now, 100, false)
@@ -168,7 +168,7 @@ class PredictBatteryLifeUseCaseTest {
     }
 
     @Test
-    fun `fast charging detected correctly`() = runTest {
+    fun fastChargingDetectedCorrectly() = runTest {
         // Given: Fast charging (50% per hour)
         val now = Clock.System.now()
         val currentReading = createReading(now, 50, true)
@@ -191,7 +191,7 @@ class PredictBatteryLifeUseCaseTest {
     }
 
     @Test
-    fun `heavy usage detected correctly`() = runTest {
+    fun heavyUsageDetectedCorrectly() = runTest {
         // Given: Heavy usage (40% drain per hour)
         val now = Clock.System.now()
         val currentReading = createReading(now, 20, false)
@@ -214,7 +214,7 @@ class PredictBatteryLifeUseCaseTest {
     }
 
     @Test
-    fun `formatted time displays correctly for hours`() = runTest {
+    fun formattedTimeDisplaysCorrectlyForHours() = runTest {
         // Given: 2.5 hours remaining
         val now = Clock.System.now()
         val currentReading = createReading(now, 50, true)
@@ -236,7 +236,7 @@ class PredictBatteryLifeUseCaseTest {
     }
 
     @Test
-    fun `prediction handles edge case of 100 percent charging`() = runTest {
+    fun predictionHandlesEdgeCaseOf100PercentCharging() = runTest {
         // Given: Already at 100%, charging
         val now = Clock.System.now()
         val currentReading = createReading(now, 100, true)
@@ -258,7 +258,7 @@ class PredictBatteryLifeUseCaseTest {
     }
 
     @Test
-    fun `prediction handles edge case of 0 percent`() = runTest {
+    fun predictionHandlesEdgeCaseOf0Percent() = runTest {
         // Given: At 0%, discharging (impossible but test boundary)
         val now = Clock.System.now()
         val currentReading = createReading(now, 0, false)
@@ -280,7 +280,35 @@ class PredictBatteryLifeUseCaseTest {
     }
 
     @Test
-    fun `insufficient historical data returns low confidence`() = runTest {
+    fun dischargingRateUsesOnlyReadingsSinceMostRecentUnplug() = runTest {
+        // Given: Was charging until 30 minutes ago (40% -> 80%), now discharging down to 70%.
+        // The charging history must not be allowed to pollute the discharge rate calculation.
+        val now = Clock.System.now()
+        val currentReading = createReading(now, 70, false)
+
+        repository.setRecentReadings(
+            listOf(
+                createReading(now - 120.minutes, 40, true), // charging, 2 hours ago
+                createReading(now - 30.minutes, 80, true),  // unplugged here, 30 minutes ago
+                currentReading                               // discharging now, 70%
+            )
+        )
+
+        // When: Predicting
+        val result = useCase.invoke(currentReading)
+
+        // Then: Should compute a finite, positive drain and a sensible remaining time -
+        // not the "no real drain" fallback (999h / 0%/h) that mixing in the charging
+        // readings would produce (net change since 2 hours ago is +30%, i.e. still charging).
+        assertTrue(result.isSuccess)
+        val prediction = result.getOrNull()!!
+        assertFalse(prediction.isCharging)
+        assertTrue(prediction.percentagePerHour < 0.0, "Expected a negative (draining) rate, got ${prediction.percentagePerHour}")
+        assertTrue(prediction.hoursRemaining < 100.0, "Expected a sensible remaining time, got ${prediction.hoursRemaining}")
+    }
+
+    @Test
+    fun insufficientHistoricalDataReturnsLowConfidence() = runTest {
         // Given: Only current reading
         val now = Clock.System.now()
         val currentReading = createReading(now, 50, true)

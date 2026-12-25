@@ -5,6 +5,7 @@ import eco.emergi.embit.domain.models.EventPerformance
 import eco.emergi.embit.domain.repositories.IVppRepository
 import eco.emergi.embit.domain.vpp.VppControlExecutor
 import kotlinx.coroutines.delay
+import kotlinx.datetime.Clock
 
 /**
  * Use case for participating in a demand response event
@@ -25,7 +26,7 @@ class ParticipateInDREventUseCase(
             repository.saveEventPerformance(performance)
 
             // Schedule restore operation for when event ends
-            val remainingTime = event.endTime - System.currentTimeMillis()
+            val remainingTime = event.endTime - Clock.System.now().toEpochMilliseconds()
             if (remainingTime > 0) {
                 delay(remainingTime)
                 vppExecutor.restoreNormalOperation()

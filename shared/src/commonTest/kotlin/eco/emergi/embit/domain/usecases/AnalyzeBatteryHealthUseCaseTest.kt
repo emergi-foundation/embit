@@ -36,7 +36,7 @@ class AnalyzeBatteryHealthUseCaseTest {
     }
 
     @Test
-    fun `health analysis succeeds with sufficient data`() = runTest {
+    fun healthAnalysisSucceedsWithSufficientData() = runTest {
         // Given: 30 days of normal battery readings
         val readings = TestDataFactory.createReadingsOverTime(
             count = 120, // 30 days worth
@@ -68,7 +68,7 @@ class AnalyzeBatteryHealthUseCaseTest {
     }
 
     @Test
-    fun `health analysis fails with insufficient data`() = runTest {
+    fun healthAnalysisFailsWithInsufficientData() = runTest {
         // Given: Empty repository (no data)
 
         // When: Analyzing health
@@ -86,7 +86,7 @@ class AnalyzeBatteryHealthUseCaseTest {
     }
 
     @Test
-    fun `high temperature readings reduce overall health score`() = runTest {
+    fun highTemperatureReadingsReduceOverallHealthScore() = runTest {
         // Given: Readings with high temperatures
         val hotReadings = List(100) { index ->
             TestDataFactory.createBatteryReading(
@@ -119,7 +119,7 @@ class AnalyzeBatteryHealthUseCaseTest {
     }
 
     @Test
-    fun `normal temperature readings result in good health score`() = runTest {
+    fun normalTemperatureReadingsResultInGoodHealthScore() = runTest {
         // Given: Readings with optimal temperatures (20-30°C)
         val normalReadings = List(100) { index ->
             TestDataFactory.createBatteryReading(
@@ -145,7 +145,7 @@ class AnalyzeBatteryHealthUseCaseTest {
     }
 
     @Test
-    fun `excessive charging frequency reduces charging patterns score`() = runTest {
+    fun excessiveChargingFrequencyReducesChargingPatternsScore() = runTest {
         // Given: Many short charging sessions (simulating frequent charging)
         val readings = mutableListOf<eco.emergi.embit.domain.models.BatteryReading>()
         var timestamp = Clock.System.now() - 30.days
@@ -186,7 +186,7 @@ class AnalyzeBatteryHealthUseCaseTest {
     }
 
     @Test
-    fun `moderate charging frequency maintains good score`() = runTest {
+    fun moderateChargingFrequencyMaintainsGoodScore() = runTest {
         // Given: Moderate charging (once per day)
         val readings = mutableListOf<eco.emergi.embit.domain.models.BatteryReading>()
         var timestamp = Clock.System.now() - 30.days
@@ -217,7 +217,7 @@ class AnalyzeBatteryHealthUseCaseTest {
     }
 
     @Test
-    fun `health analysis includes valid predictions`() = runTest {
+    fun healthAnalysisIncludesValidPredictions() = runTest {
         // Given: 30 days of realistic battery data
         val readings = TestDataFactory.createReadingsOverTime(
             count = 120,
@@ -242,7 +242,7 @@ class AnalyzeBatteryHealthUseCaseTest {
     }
 
     @Test
-    fun `degradation rate is calculated based on battery usage`() = runTest {
+    fun degradationRateIsCalculatedBasedOnBatteryUsage() = runTest {
         // Given: Battery readings over 30 days
         val readings = TestDataFactory.createReadingsOverTime(
             count = 120,
@@ -270,7 +270,7 @@ class AnalyzeBatteryHealthUseCaseTest {
     }
 
     @Test
-    fun `recommendations are provided for poor health conditions`() = runTest {
+    fun recommendationsAreProvidedForPoorHealthConditions() = runTest {
         // Given: Poor conditions (high temp, excessive charging)
         val readings = List(100) { index ->
             TestDataFactory.createBatteryReading(
@@ -302,7 +302,7 @@ class AnalyzeBatteryHealthUseCaseTest {
     }
 
     @Test
-    fun `overall score reflects combined impact of all factors`() = runTest {
+    fun overallScoreReflectsCombinedImpactOfAllFactors() = runTest {
         // Given: Mixed conditions
         val readings = mutableListOf<eco.emergi.embit.domain.models.BatteryReading>()
         var timestamp = Clock.System.now() - 30.days

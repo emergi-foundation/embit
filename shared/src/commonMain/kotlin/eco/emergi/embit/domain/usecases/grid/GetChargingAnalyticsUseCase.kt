@@ -3,6 +3,7 @@ package eco.emergi.embit.domain.usecases.grid
 import eco.emergi.embit.domain.models.SmartChargingSession
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IGridDataRepository
+import kotlin.math.pow
 
 /**
  * Analyzes charging history and provides insights to help users optimize their charging behavior.
@@ -138,7 +139,7 @@ class GetChargingAnalyticsUseCase(
                     priority = RecommendationPriority.HIGH,
                     title = "Optimize charging timing",
                     description = "Only ${optimalPercentage.toInt()}% of your charging sessions occur during optimal times. " +
-                            "Charging during off-peak hours could save you $${String.format("%.2f", potentialSavings)}.",
+                            "Charging during off-peak hours could save you $${formatDecimal(potentialSavings, 2)}.",
                     action = "Enable smart charging notifications to get alerts for optimal charging times."
                 )
             )
@@ -163,7 +164,7 @@ class GetChargingAnalyticsUseCase(
                 ChargingRecommendation(
                     priority = RecommendationPriority.HIGH,
                     title = "Significant savings available",
-                    description = "You could have saved $${String.format("%.2f", potentialSavings)} by charging at better times.",
+                    description = "You could have saved $${formatDecimal(potentialSavings, 2)} by charging at better times.",
                     action = "Set up automatic charging schedules for off-peak hours."
                 )
             )
@@ -243,4 +244,28 @@ enum class RecommendationPriority {
     HIGH,
     MEDIUM,
     LOW
+}
+
+/**
+ * Multiplatform-compatible alternative to String.format().
+ *
+ * Rounds to a single integer of scaled units (e.g. cents for decimalPlaces = 2) first, then
+ * splits that integer into whole/fractional parts. Re-deriving the fractional part by
+ * multiplying the already-rounded [Double] a second time (the previous approach) reintroduces
+ * floating-point error and truncates it away instead of rounding, so e.g. 0.29 rendered as
+ * "0.28".
+ */
+internal fun formatDecimal(value: Double, decimalPlaces: Int): String {
+    val multiplier = 10.0.pow(decimalPlaces)
+    val scaledTotal = kotlin.math.round(value * multiplier).toLong()
+    val divisor = multiplier.toLong()
+
+    if (decimalPlaces == 0) return scaledTotal.toString()
+
+    val isNegative = scaledTotal < 0
+    val absTotal = kotlin.math.abs(scaledTotal)
+    val intPart = absTotal / divisor
+    val fracPart = absTotal % divisor
+    val sign = if (isNegative) "-" else ""
+    return "$sign$intPart.${fracPart.toString().padStart(decimalPlaces, '0')}"
 }

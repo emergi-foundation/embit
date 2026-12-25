@@ -48,7 +48,7 @@ class BatteryMonitorViewModelTest {
     }
 
     @Test
-    fun `initial state is Initial`() = runTest {
+    fun initialStateIsInitial() = runTest {
         // This test is currently skipped due to complexity of creating ViewModel
         // The ViewModel requires many use case dependencies which need full mocking
         // TODO: Implement full ViewModel test with all use case mocks
@@ -56,7 +56,7 @@ class BatteryMonitorViewModelTest {
     }
 
     @Test
-    fun `fake battery monitor service emits readings`() = runTest {
+    fun fakeBatteryMonitorServiceEmitsReadings() = runTest {
         // Test the fake service instead to verify test infrastructure
         fakeBatteryMonitorService.addReading(TestDataFactory.createBatteryReading())
 
@@ -73,7 +73,7 @@ class BatteryMonitorViewModelTest {
     }
 
     @Test
-    fun `fake repository stores readings`() = runTest {
+    fun fakeRepositoryStoresReadings() = runTest {
         // Test the fake repository
         val reading = TestDataFactory.createBatteryReading()
         val result = fakeRepository.insertReading(reading)

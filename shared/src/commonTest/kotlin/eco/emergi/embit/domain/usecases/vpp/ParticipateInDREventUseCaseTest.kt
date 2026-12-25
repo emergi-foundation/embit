@@ -4,13 +4,10 @@ import eco.emergi.embit.domain.models.DemandResponseEvent
 import eco.emergi.embit.domain.models.EventPerformance
 import eco.emergi.embit.domain.models.EventPriority
 import eco.emergi.embit.domain.models.ParticipationSettings
-import eco.emergi.embit.domain.repositories.IVppRepository
-import eco.emergi.embit.domain.vpp.VppControlExecutor
-import io.mockk.coEvery
-import io.mockk.coVerify
-import io.mockk.coVerifySequence
-import io.mockk.mockk
+import eco.emergi.embit.test.fakes.FakeVppControlExecutor
+import eco.emergi.embit.test.fakes.FakeVppRepository
 import kotlinx.coroutines.test.runTest
+import kotlinx.datetime.Clock
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -18,9 +15,10 @@ import kotlin.test.assertTrue
 
 class ParticipateInDREventUseCaseTest {
 
-    private val mockVppExecutor = mockk<VppControlExecutor>()
-    private val mockRepository = mockk<IVppRepository>()
-    private val useCase = ParticipateInDREventUseCase(mockVppExecutor, mockRepository)
+    private val callLog = mutableListOf<String>()
+    private val fakeVppExecutor = FakeVppControlExecutor(callLog)
+    private val fakeRepository = FakeVppRepository(callLog)
+    private val useCase = ParticipateInDREventUseCase(fakeVppExecutor, fakeRepository)
 
     // Test data
     private val testSettings = ParticipationSettings(
@@ -32,7 +30,7 @@ class ParticipateInDREventUseCaseTest {
         maxDurationMinutes = 120
     )
 
-    private val currentTime = System.currentTimeMillis()
+    private val currentTime = Clock.System.now().toEpochMilliseconds()
 
     private val testEvent = DemandResponseEvent(
         eventId = "event-123",
@@ -59,14 +57,10 @@ class ParticipateInDREventUseCaseTest {
     )
 
     @Test
-    fun `should successfully participate in DR event and return performance`() = runTest {
+    fun shouldSuccessfullyParticipateInDREventAndReturnPerformance() = runTest {
         // Given
-        coEvery { mockRepository.getParticipationSettings() } returns testSettings
-        coEvery {
-            mockVppExecutor.executeDemandResponse(testEvent, testSettings)
-        } returns testPerformance
-        coEvery { mockRepository.saveEventPerformance(testPerformance) } returns Unit
-        coEvery { mockVppExecutor.restoreNormalOperation() } returns Unit
+        fakeRepository.participationSettings = testSettings
+        fakeVppExecutor.executeDemandResponseResult = testPerformance
 
         // When
         val result = useCase(testEvent)
@@ -75,23 +69,19 @@ class ParticipateInDREventUseCaseTest {
         assertTrue(result.isSuccess)
         assertEquals(testPerformance, result.getOrNull())
 
-        // Verify sequence of calls
-        coVerifySequence {
-            mockRepository.getParticipationSettings()
-            mockVppExecutor.executeDemandResponse(testEvent, testSettings)
-            mockRepository.saveEventPerformance(testPerformance)
-            mockVppExecutor.restoreNormalOperation()
-        }
+        // Verify sequence of calls across both collaborators
+        assertEquals(
+            listOf("getParticipationSettings", "executeDemandResponse", "saveEventPerformance", "restoreNormalOperation"),
+            callLog
+        )
     }
 
     @Test
-    fun `should handle exception during DR event execution`() = runTest {
+    fun shouldHandleExceptionDuringDREventExecution() = runTest {
         // Given
         val exception = Exception("Execution failed")
-        coEvery { mockRepository.getParticipationSettings() } returns testSettings
-        coEvery {
-            mockVppExecutor.executeDemandResponse(testEvent, testSettings)
-        } throws exception
+        fakeRepository.participationSettings = testSettings
+        fakeVppExecutor.executeDemandResponseError = exception
 
         // When
         val result = useCase(testEvent)
@@ -101,21 +91,19 @@ class ParticipateInDREventUseCaseTest {
         assertEquals(exception, result.exceptionOrNull())
 
         // Verify executor was called but save was not
-        coVerify(exactly = 1) { mockRepository.getParticipationSettings() }
-        coVerify(exactly = 1) { mockVppExecutor.executeDemandResponse(testEvent, testSettings) }
-        coVerify(exactly = 0) { mockRepository.saveEventPerformance(any()) }
-        coVerify(exactly = 0) { mockVppExecutor.restoreNormalOperation() }
+        assertEquals(1, fakeRepository.getParticipationSettingsCallCount)
+        assertEquals(1, fakeVppExecutor.executeDemandResponseCalls.size)
+        assertEquals(0, fakeRepository.saveEventPerformanceCalls.size)
+        assertEquals(0, fakeVppExecutor.restoreNormalOperationCallCount)
     }
 
     @Test
-    fun `should handle exception during save performance`() = runTest {
+    fun shouldHandleExceptionDuringSavePerformance() = runTest {
         // Given
         val exception = Exception("Save failed")
-        coEvery { mockRepository.getParticipationSettings() } returns testSettings
-        coEvery {
-            mockVppExecutor.executeDemandResponse(testEvent, testSettings)
-        } returns testPerformance
-        coEvery { mockRepository.saveEventPerformance(testPerformance) } throws exception
+        fakeRepository.participationSettings = testSettings
+        fakeVppExecutor.executeDemandResponseResult = testPerformance
+        fakeRepository.saveEventPerformanceError = exception
 
         // When
         val result = useCase(testEvent)
@@ -125,25 +113,22 @@ class ParticipateInDREventUseCaseTest {
         assertEquals(exception, result.exceptionOrNull())
 
         // Verify restore was not called
-        coVerify(exactly = 1) { mockRepository.getParticipationSettings() }
-        coVerify(exactly = 1) { mockVppExecutor.executeDemandResponse(testEvent, testSettings) }
-        coVerify(exactly = 1) { mockRepository.saveEventPerformance(testPerformance) }
-        coVerify(exactly = 0) { mockVppExecutor.restoreNormalOperation() }
+        assertEquals(1, fakeRepository.getParticipationSettingsCallCount)
+        assertEquals(1, fakeVppExecutor.executeDemandResponseCalls.size)
+        assertEquals(1, fakeRepository.saveEventPerformanceCalls.size)
+        assertEquals(0, fakeVppExecutor.restoreNormalOperationCallCount)
     }
 
     @Test
-    fun `should not wait or restore when event has already ended`() = runTest {
+    fun shouldNotWaitOrRestoreWhenEventHasAlreadyEnded() = runTest {
         // Given: Event that already ended
         val pastEvent = testEvent.copy(
             startTime = currentTime - 120_000, // 2 minutes ago
             endTime = currentTime - 60_000      // 1 minute ago
         )
 
-        coEvery { mockRepository.getParticipationSettings() } returns testSettings
-        coEvery {
-            mockVppExecutor.executeDemandResponse(pastEvent, testSettings)
-        } returns testPerformance
-        coEvery { mockRepository.saveEventPerformance(testPerformance) } returns Unit
+        fakeRepository.participationSettings = testSettings
+        fakeVppExecutor.executeDemandResponseResult = testPerformance
 
         // When
         val result = useCase(pastEvent)
@@ -152,19 +137,16 @@ class ParticipateInDREventUseCaseTest {
         assertTrue(result.isSuccess)
 
         // Verify restore was not called (event already ended)
-        coVerify(exactly = 0) { mockVppExecutor.restoreNormalOperation() }
+        assertEquals(0, fakeVppExecutor.restoreNormalOperationCallCount)
     }
 
     @Test
-    fun `should handle exception during restore operation`() = runTest {
+    fun shouldHandleExceptionDuringRestoreOperation() = runTest {
         // Given
         val exception = Exception("Restore failed")
-        coEvery { mockRepository.getParticipationSettings() } returns testSettings
-        coEvery {
-            mockVppExecutor.executeDemandResponse(testEvent, testSettings)
-        } returns testPerformance
-        coEvery { mockRepository.saveEventPerformance(testPerformance) } returns Unit
-        coEvery { mockVppExecutor.restoreNormalOperation() } throws exception
+        fakeRepository.participationSettings = testSettings
+        fakeVppExecutor.executeDemandResponseResult = testPerformance
+        fakeVppExecutor.restoreNormalOperationError = exception
 
         // When
         val result = useCase(testEvent)
@@ -175,15 +157,11 @@ class ParticipateInDREventUseCaseTest {
     }
 
     @Test
-    fun `should return incomplete performance if executor returns incomplete event`() = runTest {
+    fun shouldReturnIncompletePerformanceIfExecutorReturnsIncompleteEvent() = runTest {
         // Given
         val incompletePerformance = testPerformance.copy(completed = false)
-        coEvery { mockRepository.getParticipationSettings() } returns testSettings
-        coEvery {
-            mockVppExecutor.executeDemandResponse(testEvent, testSettings)
-        } returns incompletePerformance
-        coEvery { mockRepository.saveEventPerformance(incompletePerformance) } returns Unit
-        coEvery { mockVppExecutor.restoreNormalOperation() } returns Unit
+        fakeRepository.participationSettings = testSettings
+        fakeVppExecutor.executeDemandResponseResult = incompletePerformance
 
         // When
         val result = useCase(testEvent)
@@ -195,40 +173,34 @@ class ParticipateInDREventUseCaseTest {
     }
 
     @Test
-    fun `should handle low priority event with appropriate settings`() = runTest {
+    fun shouldHandleLowPriorityEventWithAppropriateSettings() = runTest {
         // Given
         val lowPriorityEvent = testEvent.copy(priority = EventPriority.LOW)
-        coEvery { mockRepository.getParticipationSettings() } returns testSettings
-        coEvery {
-            mockVppExecutor.executeDemandResponse(lowPriorityEvent, testSettings)
-        } returns testPerformance
-        coEvery { mockRepository.saveEventPerformance(testPerformance) } returns Unit
-        coEvery { mockVppExecutor.restoreNormalOperation() } returns Unit
+        fakeRepository.participationSettings = testSettings
+        fakeVppExecutor.executeDemandResponseResult = testPerformance
 
         // When
         val result = useCase(lowPriorityEvent)
 
         // Then
         assertTrue(result.isSuccess)
-        coVerify(exactly = 1) { mockVppExecutor.executeDemandResponse(lowPriorityEvent, testSettings) }
+        assertEquals(1, fakeVppExecutor.executeDemandResponseCalls.size)
+        assertEquals(lowPriorityEvent to testSettings, fakeVppExecutor.executeDemandResponseCalls.first())
     }
 
     @Test
-    fun `should handle critical priority event`() = runTest {
+    fun shouldHandleCriticalPriorityEvent() = runTest {
         // Given
         val criticalEvent = testEvent.copy(priority = EventPriority.CRITICAL)
-        coEvery { mockRepository.getParticipationSettings() } returns testSettings
-        coEvery {
-            mockVppExecutor.executeDemandResponse(criticalEvent, testSettings)
-        } returns testPerformance.copy(reductionWatts = 75.0)
-        coEvery { mockRepository.saveEventPerformance(any()) } returns Unit
-        coEvery { mockVppExecutor.restoreNormalOperation() } returns Unit
+        fakeRepository.participationSettings = testSettings
+        fakeVppExecutor.executeDemandResponseResult = testPerformance.copy(reductionWatts = 75.0)
 
         // When
         val result = useCase(criticalEvent)
 
         // Then
         assertTrue(result.isSuccess)
-        coVerify(exactly = 1) { mockVppExecutor.executeDemandResponse(criticalEvent, testSettings) }
+        assertEquals(1, fakeVppExecutor.executeDemandResponseCalls.size)
+        assertEquals(criticalEvent to testSettings, fakeVppExecutor.executeDemandResponseCalls.first())
     }
 }

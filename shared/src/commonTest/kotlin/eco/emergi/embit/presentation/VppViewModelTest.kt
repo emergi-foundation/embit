@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.datetime.Clock
 import kotlin.test.*
 
 /**
@@ -46,7 +47,7 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `initial state has VPP disabled`() = runTest {
+    fun initialStateHasVPPDisabled() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -57,7 +58,7 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `loads settings on init`() = runTest {
+    fun loadsSettingsOnInit() = runTest {
         // Given: Settings with VPP enabled
         val settings = ParticipationSettings(
             enabled = true,
@@ -77,7 +78,7 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `loads total stats on init`() = runTest {
+    fun loadsTotalStatsOnInit() = runTest {
         // Given: Repository with VPP stats
         val stats = VppStats(
             totalEvents = 10,
@@ -100,7 +101,7 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `enableParticipation updates settings and state`() = runTest {
+    fun enableparticipationUpdatesSettingsAndState() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -119,7 +120,7 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `disableParticipation updates settings and state`() = runTest {
+    fun disableparticipationUpdatesSettingsAndState() = runTest {
         // Given: VPP is enabled
         val enabledSettings = ParticipationSettings(enabled = true)
         fakeRepository.setSettings(enabledSettings)
@@ -139,7 +140,7 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `updateSettings saves new settings`() = runTest {
+    fun updatesettingsSavesNewSettings() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -163,12 +164,12 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `observes active events on init`() = runTest {
+    fun observesActiveEventsOnInit() = runTest {
         // Given: Active DR event
         val activeEvent = createTestEvent(
             eventId = "event-1",
-            startTime = System.currentTimeMillis() - 60000, // Started 1 min ago
-            endTime = System.currentTimeMillis() + 3600000 // Ends in 1 hour
+            startTime = Clock.System.now().toEpochMilliseconds() - 60000, // Started 1 min ago
+            endTime = Clock.System.now().toEpochMilliseconds() + 3600000 // Ends in 1 hour
         )
         fakeRepository.addActiveEvent(activeEvent)
 
@@ -183,7 +184,7 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `auto-participates when event becomes active and VPP is enabled`() = runTest {
+    fun autoParticipatesWhenEventBecomesActiveAndVPPIsEnabled() = runTest {
         // Given: VPP is enabled
         val enabledSettings = ParticipationSettings(enabled = true)
         fakeRepository.setSettings(enabledSettings)
@@ -202,7 +203,7 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `does not auto-participate when VPP is disabled`() = runTest {
+    fun doesNotAutoParticipateWhenVPPIsDisabled() = runTest {
         // Given: VPP is disabled
         val disabledSettings = ParticipationSettings(enabled = false)
         fakeRepository.setSettings(disabledSettings)
@@ -221,7 +222,7 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `loadPerformanceHistory loads event history`() = runTest {
+    fun loadperformancehistoryLoadsEventHistory() = runTest {
         // Given: Performance history exists
         val performance1 = createTestPerformance(eventId = "event-1", reductionWatts = 50.0)
         val performance2 = createTestPerformance(eventId = "event-2", reductionWatts = 75.0)
@@ -241,7 +242,7 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `refresh reloads all data`() = runTest {
+    fun refreshReloadsAllData() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -265,7 +266,7 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `clearError removes error message`() = runTest {
+    fun clearerrorRemovesErrorMessage() = runTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -283,14 +284,14 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `power monitoring starts during event participation`() = runTest {
+    fun powerMonitoringStartsDuringEventParticipation() = runTest {
         // Given: VPP enabled
         val enabledSettings = ParticipationSettings(enabled = true)
         fakeRepository.setSettings(enabledSettings)
 
         // And: Power measurement available
         val measurement = PowerMeasurement(
-            timestamp = System.currentTimeMillis(),
+            timestamp = Clock.System.now().toEpochMilliseconds(),
             voltageMillivolts = 4000,
             currentMicroamps = -500000,
             powerWatts = 2.0,
@@ -312,12 +313,12 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `past events are loaded on init`() = runTest {
+    fun pastEventsAreLoadedOnInit() = runTest {
         // Given: Past events exist
         val pastEvent1 = createTestEvent(
             eventId = "past-1",
-            startTime = System.currentTimeMillis() - 7200000, // 2 hours ago
-            endTime = System.currentTimeMillis() - 3600000   // 1 hour ago
+            startTime = Clock.System.now().toEpochMilliseconds() - 7200000, // 2 hours ago
+            endTime = Clock.System.now().toEpochMilliseconds() - 3600000   // 1 hour ago
         )
         fakeRepository.addPastEvent(pastEvent1)
 
@@ -332,7 +333,7 @@ class VppViewModelTest {
     }
 
     @Test
-    fun `handles error when loading settings fails`() = runTest {
+    fun handlesErrorWhenLoadingSettingsFails() = runTest {
         // Given: Settings will fail to load
         fakeRepository.setShouldFailSettings(true)
 
@@ -359,8 +360,8 @@ class VppViewModelTest {
     // Helper to create test event
     private fun createTestEvent(
         eventId: String = "test-event",
-        startTime: Long = System.currentTimeMillis(),
-        endTime: Long = System.currentTimeMillis() + 3600000,
+        startTime: Long = Clock.System.now().toEpochMilliseconds(),
+        endTime: Long = Clock.System.now().toEpochMilliseconds() + 3600000,
         targetReductionWatts: Double = 50.0
     ): DemandResponseEvent {
         return DemandResponseEvent(
@@ -383,8 +384,8 @@ class VppViewModelTest {
             eventId = eventId,
             userId = "test-user",
             deviceId = "test-device",
-            startTime = System.currentTimeMillis() - 3600000,
-            endTime = System.currentTimeMillis(),
+            startTime = Clock.System.now().toEpochMilliseconds() - 3600000,
+            endTime = Clock.System.now().toEpochMilliseconds(),
             baselinePowerWatts = 100.0,
             actualPowerWatts = 100.0 - reductionWatts,
             reductionWatts = reductionWatts,
@@ -492,7 +493,7 @@ class VppViewModelTest {
 
         override suspend fun getCurrentPowerMeasurement(): PowerMeasurement {
             return powerMeasurement ?: PowerMeasurement(
-                timestamp = System.currentTimeMillis(),
+                timestamp = Clock.System.now().toEpochMilliseconds(),
                 voltageMillivolts = 4000,
                 currentMicroamps = -500000,
                 powerWatts = 2.0,
