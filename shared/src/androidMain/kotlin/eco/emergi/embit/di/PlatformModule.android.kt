@@ -10,6 +10,8 @@ import eco.emergi.embit.data.firebase.FirebaseAuthRepository
 import eco.emergi.embit.data.firebase.FirebaseFeedbackRepository
 import eco.emergi.embit.data.firebase.FirebaseUserPreferencesRepository
 import eco.emergi.embit.data.firebase.FirestoreSyncRepository
+import eco.emergi.embit.data.emrgi.EmrgiApiClient
+import eco.emergi.embit.data.emrgi.SignedOutSignal
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.repositories.VppRepositoryImpl
 import eco.emergi.embit.domain.repositories.BatteryMonitorServiceFactory
@@ -24,6 +26,10 @@ import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.SyncBatteryDataUseCase
 import eco.emergi.embit.domain.vpp.AndroidVppControlExecutor
 import eco.emergi.embit.domain.vpp.VppControlExecutor
+import eco.emergi.embit.platform.DeviceIdentity
+import eco.emergi.embit.platform.TokenStore
+import eco.emergi.embit.platform.TokenStoreFactory
+import io.ktor.client.engine.okhttp.OkHttp
 import org.koin.core.module.Module
 import org.koin.dsl.module
 
@@ -41,6 +47,28 @@ actual fun platformModule(): Module = module {
 
     single {
         BatteryMonitorServiceFactory(context = get())
+    }
+
+    // Device identity (persisted UUIDv4) and emrgi API client plumbing
+    single {
+        DeviceIdentity(context = get())
+    }
+
+    single<TokenStore> {
+        TokenStoreFactory(context = get()).create()
+    }
+
+    single {
+        SignedOutSignal()
+    }
+
+    single {
+        EmrgiApiClient(
+            apiConfig = get(),
+            tokenStore = get(),
+            signedOutSignal = get(),
+            engine = OkHttp.create()
+        )
     }
 
     // Auth Repository (Firebase)
@@ -90,7 +118,8 @@ actual fun platformModule(): Module = module {
     single<VppControlExecutor> {
         AndroidVppControlExecutor(
             context = get(),
-            authRepository = get()
+            authRepository = get(),
+            deviceIdentity = get()
         )
     }
 
@@ -118,7 +147,8 @@ actual fun platformModule(): Module = module {
             syncRepository = get(),
             batteryRepository = get(),
             authRepository = get(),
-            context = get()
+            context = get(),
+            deviceIdentity = get()
         )
     }
 

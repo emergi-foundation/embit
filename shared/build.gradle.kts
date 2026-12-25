@@ -46,6 +46,7 @@ kotlin {
                 // Ktor
                 implementation(libs.ktor.client.core)
                 implementation(libs.ktor.client.content.negotiation)
+                implementation(libs.ktor.client.auth)
                 implementation(libs.ktor.serialization.json)
 
                 // SQLDelight
@@ -62,6 +63,7 @@ kotlin {
                 implementation(libs.kotlin.test)
                 implementation(libs.kotlinx.coroutines.core)
                 implementation(libs.kotlinx.coroutines.test)
+                implementation(libs.ktor.client.mock)
             }
         }
 
@@ -72,6 +74,7 @@ kotlin {
                 implementation(libs.kotlinx.coroutines.android)
                 implementation(libs.ktor.client.okhttp)
                 implementation(libs.sqldelight.android.driver)
+                implementation(libs.androidx.security.crypto)
 
                 // WorkManager for VPP
                 implementation(libs.androidx.work.runtime)

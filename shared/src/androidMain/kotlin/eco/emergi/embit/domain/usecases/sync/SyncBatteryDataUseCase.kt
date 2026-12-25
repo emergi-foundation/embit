@@ -8,6 +8,7 @@ import eco.emergi.embit.domain.models.SyncableBatteryReading
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IBatteryRepository
 import eco.emergi.embit.domain.repositories.ISyncRepository
+import eco.emergi.embit.platform.DeviceIdentity
 
 /**
  * Use case for syncing battery data to the cloud.
@@ -17,7 +18,8 @@ class SyncBatteryDataUseCase(
     private val syncRepository: ISyncRepository,
     private val batteryRepository: IBatteryRepository,
     private val authRepository: IAuthRepository,
-    private val context: Context
+    private val context: Context,
+    private val deviceIdentity: DeviceIdentity = DeviceIdentity(context)
 ) {
     /**
      * Sync unsynced battery readings to the cloud
@@ -91,10 +93,10 @@ class SyncBatteryDataUseCase(
     }
 
     /**
-     * Get a unique device identifier
+     * Get a unique device identifier (a UUIDv4 generated once and persisted per install).
      */
     private fun getDeviceId(): String {
-        return "${Build.MODEL}_${Build.DEVICE}".replace(" ", "_")
+        return deviceIdentity.getOrCreateDeviceId()
     }
 
     /**

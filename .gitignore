@@ -31,7 +31,7 @@ build/
 .kotlin/
 
 # Ralph loop state (claude-orchestration@embit) — never commit
-data/
+/data/
 .venv/
 __pycache__/
 *.pyc
