@@ -11,13 +11,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import dagger.hilt.android.AndroidEntryPoint
-import eco.emergi.embit.android.analytics.AnalyticsManager
-import eco.emergi.embit.android.analytics.RemoteConfigManager
 import eco.emergi.embit.android.ui.EmbitApp
 import eco.emergi.embit.android.ui.theme.EmbitTheme
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import org.koin.compose.koinInject
-import javax.inject.Inject
 
 /**
  * Main activity for the Embit app.
@@ -25,12 +22,6 @@ import javax.inject.Inject
  */
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
-
-    @Inject
-    lateinit var analyticsManager: AnalyticsManager
-
-    @Inject
-    lateinit var remoteConfigManager: RemoteConfigManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,10 +42,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    EmbitApp(
-                        analyticsManager = analyticsManager,
-                        remoteConfigManager = remoteConfigManager
-                    )
+                    EmbitApp()
                 }
             }
         }

@@ -1,6 +1,8 @@
 package eco.emergi.embit.di
 
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
 import eco.emergi.embit.data.emrgi.EmrgiApiClient
+import eco.emergi.embit.data.emrgi.EmrgiFeatureFlags
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.local.EmbitDatabase
 import eco.emergi.embit.data.repositories.BatteryRepositoryImpl
@@ -57,6 +59,20 @@ val sharedModule = module {
             apiConfig = get(),
             tokenStore = get(),
             signedOutSignal = get()
+        )
+    }
+
+    single {
+        EmrgiFeatureFlags(
+            apiClient = get(),
+            tokenStore = get()
+        )
+    }
+
+    single {
+        EmrgiAnalytics(
+            apiClient = get(),
+            tokenStore = get()
         )
     }
 

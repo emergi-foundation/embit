@@ -4,9 +4,7 @@ import android.app.Application
 import android.os.Build
 import dagger.hilt.android.HiltAndroidApp
 import eco.emergi.embit.android.BuildConfig
-import eco.emergi.embit.android.analytics.AnalyticsManager
-import eco.emergi.embit.android.analytics.CrashlyticsManager
-import eco.emergi.embit.android.analytics.RemoteConfigManager
+import eco.emergi.embit.android.analytics.CrashReporter
 import eco.emergi.embit.android.services.AppStateManager
 import eco.emergi.embit.android.services.BatteryWorkScheduler
 import eco.emergi.embit.android.services.LocationBasedGridManager
@@ -14,9 +12,10 @@ import eco.emergi.embit.android.services.PredictiveChargingWorker
 import eco.emergi.embit.android.di.apiConfigModule
 import eco.emergi.embit.di.platformModule
 import eco.emergi.embit.di.sharedModule
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
+import eco.emergi.embit.data.emrgi.EmrgiAnalyticsEvents
 import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.repositories.IAnalyticsRepository
-import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,29 +43,25 @@ import javax.inject.Inject
  * Instead, manually instantiate such classes after startKoin() completes.
  *
  * Safe to @Inject (Android-only dependencies):
- * - AnalyticsManager, CrashlyticsManager, RemoteConfigManager
+ * - CrashReporter
  *
  * Must instantiate manually (depend on Koin):
  * - AppStateManager (needs ObserveAuthStateUseCase, BidirectionalSyncUseCase)
  * - LocationBasedGridManager (needs IUserPreferencesRepository)
+ * - EmrgiAnalytics, EmrgiFeatureFlags (need EmrgiApiClient/TokenStore)
  */
 @HiltAndroidApp
 class EmbitApplication : Application() {
 
-    // Safe: Hilt-provided, Android-only dependencies
+    // Safe: Hilt-provided, Android-only dependency
     @Inject
-    lateinit var analyticsManager: AnalyticsManager
-
-    @Inject
-    lateinit var crashlyticsManager: CrashlyticsManager
-
-    @Inject
-    lateinit var remoteConfigManager: RemoteConfigManager
+    lateinit var crashReporter: CrashReporter
 
     // Manual initialization required: These classes depend on Koin dependencies
     // NEVER add @Inject to these - it will crash the app at startup!
     private lateinit var appStateManager: AppStateManager
     private lateinit var locationBasedGridManager: LocationBasedGridManager
+    private lateinit var emrgiAnalytics: EmrgiAnalytics
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -97,8 +92,14 @@ class EmbitApplication : Application() {
             userPreferencesRepository = GlobalContext.get().get()
         )
 
-        // Initialize Firebase services
-        initializeFirebase()
+        emrgiAnalytics = GlobalContext.get().get()
+
+        // Initialize crash reporting (Sentry; a no-op while BuildConfig.SENTRY_DSN is blank)
+        crashReporter.init(
+            dsn = BuildConfig.SENTRY_DSN,
+            environment = BuildConfig.ENVIRONMENT,
+            release = BuildConfig.VERSION_NAME
+        )
 
         // Initialize app state manager for automatic sync
         appStateManager.initialize()
@@ -125,112 +126,48 @@ class EmbitApplication : Application() {
         setUserPropertiesForAuthenticatedUser()
     }
 
-    private fun initializeFirebase() {
-        // Set app version and environment in Crashlytics
-        crashlyticsManager.setAppVersion(BuildConfig.VERSION_NAME)
-        crashlyticsManager.setEnvironment(BuildConfig.ENVIRONMENT)
-
-        // Fetch Remote Config values asynchronously
-        applicationScope.launch {
-            try {
-                val fetched = remoteConfigManager.fetchAndActivate()
-                if (fetched) {
-                    // Log successful config fetch
-                    crashlyticsManager.log("Remote Config fetched successfully")
-                }
-            } catch (e: Exception) {
-                crashlyticsManager.logException(e)
-            }
-        }
-
-        // Analytics is automatically initialized by Firebase
-        analyticsManager.setAnalyticsEnabled(true)
-    }
-
     /**
-     * Observe analytics consent changes and apply settings to Firebase services.
+     * Observe analytics consent changes and apply them to [EmrgiAnalytics]/[CrashReporter].
      */
     private fun observeAnalyticsConsent() {
         applicationScope.launch {
             try {
-                // Get analytics repository from Koin
                 val analyticsRepository = GlobalContext.get().get<IAnalyticsRepository>()
 
-                // Observe consent changes
                 analyticsRepository.getAnalyticsConsent()
                     .collectLatest { consent ->
-                        // Apply consent settings to Analytics
-                        analyticsManager.setAnalyticsEnabled(consent.analyticsEnabled)
-
-                        // Apply consent settings to Crashlytics
-                        crashlyticsManager.setCrashlyticsEnabled(consent.crashlyticsEnabled)
-
-                        // Log consent change (only if analytics is enabled)
-                        if (consent.analyticsEnabled) {
-                            analyticsManager.logCustomEvent(
-                                eventName = "analytics_consent_changed",
-                                params = mapOf(
-                                    "analytics_enabled" to consent.analyticsEnabled,
-                                    "crashlytics_enabled" to consent.crashlyticsEnabled,
-                                    "anonymous_sharing_enabled" to consent.anonymousDataSharingEnabled,
-                                    "personalized_recommendations_enabled" to consent.personalizedRecommendationsEnabled
-                                )
-                            )
-                        }
-
-                        crashlyticsManager.log("Analytics consent updated: $consent")
+                        emrgiAnalytics.setConsentGranted(consent.analyticsEnabled)
+                        crashReporter.setReportingEnabled(consent.crashlyticsEnabled)
+                        crashReporter.log("Analytics consent updated: $consent")
                     }
             } catch (e: Exception) {
                 // Silently fail if consent observation fails
-                crashlyticsManager.logException(e)
+                crashReporter.logException(e)
             }
         }
     }
 
     /**
-     * Set user properties for existing authenticated users on app startup.
-     * This ensures analytics has proper context for users who are already logged in.
+     * Track app open and tag the crash context for already-authenticated users on startup.
      */
     private fun setUserPropertiesForAuthenticatedUser() {
         applicationScope.launch {
             try {
-                // Get use cases and repositories from Koin
-                val observeAuthStateUseCase = GlobalContext.get().get<ObserveAuthStateUseCase>()
-                val userPreferencesRepository = GlobalContext.get().get<IUserPreferencesRepository>()
+                emrgiAnalytics.track(EmrgiAnalyticsEvents.APP_OPEN)
 
-                // Get current auth state
+                val observeAuthStateUseCase = GlobalContext.get().get<ObserveAuthStateUseCase>()
                 val authState = observeAuthStateUseCase().first()
 
-                // If user is authenticated, set all user properties
                 if (authState is AuthState.Authenticated) {
                     val user = authState.user
-
-                    // Set user ID
-                    analyticsManager.setUserId(user.uid)
-
-                    // Set auth provider (derive from email if possible)
-                    val authProvider = when {
-                        user.email?.contains("google") == true -> "google"
-                        user.email != null -> "email"
-                        else -> "unknown"
-                    }
-                    analyticsManager.setUserProperty("auth_provider", authProvider)
-
-                    // Set device info
-                    analyticsManager.setUserProperty("device_model", Build.MODEL)
-                    analyticsManager.setUserProperty("os_version", Build.VERSION.RELEASE)
-
-                    // Get and set grid region from user preferences
-                    userPreferencesRepository.getUserPreferences()
-                        .onSuccess { preferences ->
-                            analyticsManager.setUserProperty("grid_region", preferences.location)
-                        }
-
-                    crashlyticsManager.log("User properties set for authenticated user: ${user.uid}")
+                    crashReporter.setUserId(user.uid)
+                    crashReporter.setTag("device_model", Build.MODEL)
+                    crashReporter.setTag("os_version", Build.VERSION.RELEASE)
+                    crashReporter.log("User context set for authenticated user: ${user.uid}")
                 }
             } catch (e: Exception) {
-                // Silently fail if user property setup fails
-                crashlyticsManager.logException(e)
+                // Silently fail if user context setup fails
+                crashReporter.logException(e)
             }
         }
     }

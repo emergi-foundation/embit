@@ -16,7 +16,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import eco.emergi.embit.android.R
-import eco.emergi.embit.android.analytics.RemoteConfigManager
+import eco.emergi.embit.data.emrgi.EmrgiFeatureFlags
 import eco.emergi.embit.domain.models.*
 import eco.emergi.embit.domain.repositories.IVppRepository
 import eco.emergi.embit.domain.repositories.VppStats
@@ -35,10 +35,13 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VppScreen(
-    remoteConfigManager: RemoteConfigManager? = null
+    featureFlags: EmrgiFeatureFlags? = null
 ) {
-    // Check if VPP feature is enabled via Remote Config
-    val isVppEnabled = remoteConfigManager?.isVppEnabled() ?: true
+    // Check if VPP feature is enabled (embit_vpp_v1, EmrgiFeatureFlags)
+    var isVppEnabled by remember { mutableStateOf(featureFlags == null) }
+    LaunchedEffect(featureFlags) {
+        isVppEnabled = featureFlags?.isEnabled("embit_vpp_v1") ?: true
+    }
 
     if (!isVppEnabled) {
         // Show feature disabled screen

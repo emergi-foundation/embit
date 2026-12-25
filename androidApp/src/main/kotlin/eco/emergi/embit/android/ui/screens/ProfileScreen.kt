@@ -20,7 +20,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import eco.emergi.embit.android.R
-import eco.emergi.embit.android.analytics.AnalyticsManager
 import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.usecases.auth.*
 import eco.emergi.embit.presentation.AuthUiState
@@ -36,7 +35,6 @@ import java.util.*
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
-    analyticsManager: AnalyticsManager,
     onNavigateBack: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -80,10 +78,6 @@ fun ProfileScreen(
     LaunchedEffect(authState) {
         when (authState) {
             is AuthState.Unauthenticated -> {
-                // Log successful sign out
-                analyticsManager.logLogout()
-                // Clear user ID in analytics
-                analyticsManager.setUserId(null)
                 onSignOut()
             }
             else -> {}

@@ -39,19 +39,11 @@
     public <init>(android.content.Context,androidx.work.WorkerParameters);
 }
 
-# Firebase Crashlytics
+# Sentry (CrashReporter)
 -keepattributes SourceFile,LineNumberTable
 -keep public class * extends java.lang.Exception
--keep class com.google.firebase.crashlytics.** { *; }
--dontwarn com.google.firebase.crashlytics.**
-
-# Firebase Remote Config
--keep class com.google.firebase.remoteconfig.** { *; }
--dontwarn com.google.firebase.remoteconfig.**
-
-# Firebase Analytics
--keep class com.google.firebase.analytics.** { *; }
--dontwarn com.google.firebase.analytics.**
+-keep class io.sentry.** { *; }
+-dontwarn io.sentry.**
 
 # Firebase Firestore
 -keep class com.google.firebase.firestore.** { *; }

@@ -7,7 +7,6 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.hilt)
     alias(libs.plugins.googleServices) apply false
-    alias(libs.plugins.firebaseCrashlytics) apply false
     id("kotlin-kapt")
 }
 
@@ -15,8 +14,11 @@ plugins {
 // run unit tests; an APK built without it cannot initialise Firebase (Auth/FCM) at runtime.
 if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
-    apply(plugin = "com.google.firebase.crashlytics")
 }
+
+// Per-flavor Sentry DSN (CrashReporter). Empty by default; EMBIT-R3/R4 provision the real
+// secrets via SENTRY_DSN_DEV/STAGING/PROD env vars. An empty DSN makes CrashReporter a no-op.
+fun sentryDsn(envVar: String): String = System.getenv(envVar) ?: ""
 
 // Load keystore properties
 val keystorePropertiesFile = rootProject.file("keystore.properties")
@@ -89,6 +91,7 @@ android {
             buildConfigField("String", "ENVIRONMENT", "\"development\"")
             buildConfigField("boolean", "ENABLE_LOGGING", "true")
             buildConfigField("String", "API_BASE_URL", "\"$devApiBaseUrl\"")
+            buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn("SENTRY_DSN_DEV")}\"")
         }
         create("staging") {
             dimension = "environment"
@@ -96,6 +99,7 @@ android {
             buildConfigField("String", "ENVIRONMENT", "\"staging\"")
             buildConfigField("boolean", "ENABLE_LOGGING", "true")
             buildConfigField("String", "API_BASE_URL", "\"https://staging.emrgi.coop\"")
+            buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn("SENTRY_DSN_STAGING")}\"")
         }
         create("production") {
             dimension = "environment"
@@ -103,6 +107,7 @@ android {
             buildConfigField("String", "ENVIRONMENT", "\"production\"")
             buildConfigField("boolean", "ENABLE_LOGGING", "false")
             buildConfigField("String", "API_BASE_URL", "\"https://www.emrgi.coop\"")
+            buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn("SENTRY_DSN_PROD")}\"")
         }
     }
 
@@ -168,8 +173,10 @@ dependencies {
     implementation("com.patrykandpatrick.vico:compose-m3:2.0.0-alpha.28")
     implementation("com.patrykandpatrick.vico:core:2.0.0-alpha.28")
 
-    // WorkManager
+    // WorkManager (+ Guava, whose real ListenableFuture.get() impl used to arrive transitively
+    // via the Firebase libraries removed below; now declared explicitly)
     implementation(libs.androidx.work.runtime)
+    implementation("com.google.guava:guava:33.3.1-android")
 
     // Hilt
     implementation(libs.hilt.android)
@@ -188,15 +195,15 @@ dependencies {
     // DateTime
     implementation(libs.kotlinx.datetime)
 
-    // Firebase
+    // Firebase (Auth + Cloud Messaging only)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
     implementation(libs.firebase.firestore)
-    implementation(libs.firebase.analytics)
-    implementation(libs.firebase.crashlytics)
-    implementation(libs.firebase.config)
     implementation(libs.firebase.messaging)
     implementation(libs.play.services.auth)
+
+    // Sentry (CrashReporter facade)
+    implementation(libs.sentry.android)
 
     // Google Play Services
     implementation("com.google.android.gms:play-services-location:21.0.1")

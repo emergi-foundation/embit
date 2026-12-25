@@ -13,8 +13,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -23,8 +21,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import eco.emergi.embit.android.analytics.AnalyticsManager
-import eco.emergi.embit.android.analytics.RemoteConfigManager
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
+import eco.emergi.embit.data.emrgi.EmrgiFeatureFlags
 import eco.emergi.embit.android.ui.components.SolarPoweredIndicator
 import eco.emergi.embit.android.ui.screens.*
 import eco.emergi.embit.domain.models.AuthState
@@ -39,27 +37,18 @@ import org.koin.compose.koinInject
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EmbitApp(
-    analyticsManager: AnalyticsManager,
-    remoteConfigManager: RemoteConfigManager
-) {
+fun EmbitApp() {
+    val emrgiAnalytics: EmrgiAnalytics = koinInject()
+    val featureFlags: EmrgiFeatureFlags = koinInject()
+
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
-    // Check for maintenance mode or forced update
-    val isMaintenanceMode = remoteConfigManager.isMaintenanceMode()
-    val isForceUpdateRequired = remoteConfigManager.isForceUpdateRequired()
-
-    // Show maintenance or update screen if needed
-    if (isMaintenanceMode) {
-        MaintenanceScreen(message = remoteConfigManager.getMaintenanceMessage())
-        return
-    }
-
-    if (isForceUpdateRequired) {
-        ForceUpdateScreen(minVersion = remoteConfigManager.getMinAppVersion())
-        return
+    // embit_vpp_v1 feature flag (EmrgiFeatureFlags, 15-minute TTL cache)
+    var vppEnabled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        vppEnabled = featureFlags.isEnabled("embit_vpp_v1")
     }
 
     // Auto sign-in: Observe auth state and navigate accordingly
@@ -102,13 +91,12 @@ fun EmbitApp(
     )
 
     // Build bottom nav items dynamically based on feature flags
-    val dynamicBottomNavItems = remember(remoteConfigManager) {
+    val dynamicBottomNavItems = remember(vppEnabled) {
         buildList {
             add(Screen.Monitor)
             add(Screen.History)
             add(Screen.Health)
-            // Only add VPP if enabled in remote config
-            if (remoteConfigManager.isVppEnabled()) {
+            if (vppEnabled) {
                 add(Screen.Vpp)
             }
             add(Screen.Settings)
@@ -153,36 +141,19 @@ fun EmbitApp(
                 startDestination = Screen.Login.route
             ) {
             composable(Screen.Monitor.route) {
-                LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("Monitor", "BatteryMonitorScreen")
-                }
                 BatteryMonitorScreen()
             }
             composable(Screen.History.route) {
-                LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("History", "BatteryHistoryScreen")
-                }
                 BatteryHistoryScreen()
             }
             composable(Screen.Health.route) {
-                LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("Health", "BatteryHealthScreen")
-                }
                 BatteryHealthScreen()
             }
             composable(Screen.Vpp.route) {
-                LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("VPP", "VppScreen")
-                }
-                VppScreen(remoteConfigManager = remoteConfigManager)
+                VppScreen(featureFlags = featureFlags)
             }
             composable(Screen.Settings.route) {
-                LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("Settings", "SettingsScreen")
-                }
                 SettingsScreen(
-                    analyticsManager = analyticsManager,
-                    remoteConfigManager = remoteConfigManager,
                     onNavigateToLogin = {
                         navController.navigate(Screen.Login.route)
                     },
@@ -197,11 +168,8 @@ fun EmbitApp(
 
             // Auth screens
             composable(Screen.Login.route) {
-                LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("Login", "LoginScreen")
-                }
                 LoginScreen(
-                    analyticsManager = analyticsManager,
+                    emrgiAnalytics = emrgiAnalytics,
                     onNavigateToSignUp = {
                         navController.navigate(Screen.SignUp.route)
                     },
@@ -223,11 +191,7 @@ fun EmbitApp(
             }
 
             composable(Screen.SignUp.route) {
-                LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("SignUp", "SignUpScreen")
-                }
                 SignUpScreen(
-                    analyticsManager = analyticsManager,
                     onNavigateBack = {
                         navController.popBackStack()
                     },
@@ -241,9 +205,6 @@ fun EmbitApp(
             }
 
             composable(Screen.PreferencesSetup.route) {
-                LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("PreferencesSetup", "PreferencesSetupScreen")
-                }
                 PreferencesSetupScreen(
                     onComplete = {
                         // After preferences, request location permission
@@ -255,9 +216,6 @@ fun EmbitApp(
             }
 
             composable(Screen.LocationPermission.route) {
-                LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("LocationPermission", "LocationPermissionScreen")
-                }
                 LocationPermissionScreen(
                     onComplete = {
                         navController.navigate(Screen.AnalyticsConsent.route) {
@@ -268,9 +226,6 @@ fun EmbitApp(
             }
 
             composable(Screen.AnalyticsConsent.route) {
-                LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("AnalyticsConsent", "AnalyticsConsentScreen")
-                }
                 AnalyticsConsentScreen(
                     onComplete = {
                         navController.navigate(Screen.Monitor.route) {
@@ -286,11 +241,7 @@ fun EmbitApp(
             }
 
             composable(Screen.Profile.route) {
-                LaunchedEffect(Unit) {
-                    analyticsManager.logScreenView("Profile", "ProfileScreen")
-                }
                 ProfileScreen(
-                    analyticsManager = analyticsManager,
                     onNavigateBack = {
                         navController.popBackStack()
                     },
@@ -334,120 +285,3 @@ private val bottomNavItems = listOf(
     Screen.Vpp,
     Screen.Settings
 )
-
-/**
- * Maintenance mode screen shown when app is under maintenance.
- */
-@Composable
-private fun MaintenanceScreen(message: String) {
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.Build,
-                contentDescription = null,
-                modifier = Modifier.size(96.dp),
-                tint = MaterialTheme.colorScheme.primary
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Text(
-                text = "Under Maintenance",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(32.dp))
-
-            Text(
-                text = "Please check back later",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-/**
- * Force update screen shown when app version is too old.
- */
-@Composable
-private fun ForceUpdateScreen(minVersion: String) {
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.Update,
-                contentDescription = null,
-                modifier = Modifier.size(96.dp),
-                tint = MaterialTheme.colorScheme.primary
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Text(
-                text = "Update Required",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Text(
-                text = "A new version of Embit is available. Please update to continue using the app.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = "Required Version: $minVersion",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(modifier = Modifier.height(32.dp))
-
-            Button(
-                onClick = {
-                    // TODO: Open Play Store
-                },
-                modifier = Modifier.fillMaxWidth().height(50.dp)
-            ) {
-                Icon(Icons.Default.ShoppingCart, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Update Now")
-            }
-        }
-    }
-}
