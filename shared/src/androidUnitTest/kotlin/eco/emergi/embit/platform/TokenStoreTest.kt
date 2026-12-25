@@ -21,13 +21,34 @@ class TokenStoreTest {
             attempt += 1
             if (attempt == 1) throw GeneralSecurityException("corrupt keystore") else goodPrefs
         }
+        var masterKeyDeletions = 0
 
-        val store = AndroidTokenStore(context, factory)
+        val store = AndroidTokenStore(context, factory, deleteMasterKey = { masterKeyDeletions += 1 })
         store.saveToken("fresh-token")
 
         assertEquals(2, attempt, "expected one failed attempt and one successful recreation")
         verify(exactly = 1) { context.deleteSharedPreferences(any()) }
+        assertEquals(1, masterKeyDeletions, "expected the master key alias to be deleted alongside the prefs file")
         assertEquals("fresh-token", store.getToken())
+    }
+
+    @Test
+    fun `a SecurityException on creation is recovered the same way as GeneralSecurityException`() = runTest {
+        val goodPrefs = FakeSharedPreferences()
+        val context = mockk<Context>(relaxed = true)
+        var attempt = 0
+        val factory = {
+            attempt += 1
+            if (attempt == 1) throw SecurityException("bad ciphertext") else goodPrefs
+        }
+        var masterKeyDeletions = 0
+
+        val store = AndroidTokenStore(context, factory, deleteMasterKey = { masterKeyDeletions += 1 })
+
+        assertEquals(2, attempt)
+        verify(exactly = 1) { context.deleteSharedPreferences(any()) }
+        assertEquals(1, masterKeyDeletions)
+        assertNull(store.getToken())
     }
 
     @Test
@@ -35,8 +56,48 @@ class TokenStoreTest {
         val prefs = FakeSharedPreferences().apply { readThrows = GeneralSecurityException("corrupt ciphertext") }
         val context = mockk<Context>(relaxed = true)
 
-        val store = AndroidTokenStore(context) { prefs }
+        val store = AndroidTokenStore(context, prefsFactory = { prefs })
 
+        assertNull(store.getToken())
+    }
+
+    @Test
+    fun `a throwing initial read deletes the prefs file and the master key alias, then recreates both once`() = runTest {
+        val recreatedPrefs = FakeSharedPreferences(mapOf("bearer_token" to "should-not-surface"))
+        val corruptPrefs = FakeSharedPreferences().apply { readThrows = GeneralSecurityException("corrupt ciphertext") }
+        val context = mockk<Context>(relaxed = true)
+        var attempt = 0
+        var masterKeyDeletions = 0
+        val factory = {
+            attempt += 1
+            if (attempt == 1) corruptPrefs else recreatedPrefs
+        }
+
+        val store = AndroidTokenStore(context, factory, deleteMasterKey = { masterKeyDeletions += 1 })
+
+        assertEquals(2, attempt, "expected the prefs factory to be called again after the corrupt initial read")
+        verify(exactly = 1) { context.deleteSharedPreferences(any()) }
+        assertEquals(1, masterKeyDeletions)
+        assertNull(store.getToken(), "the recovered store must start empty, regardless of what the recreated prefs contain")
+    }
+
+    @Test
+    fun `a SecurityException on the initial read is recovered the same way`() = runTest {
+        val corruptPrefs = FakeSharedPreferences().apply { readThrows = SecurityException("bad ciphertext") }
+        val recreatedPrefs = FakeSharedPreferences()
+        val context = mockk<Context>(relaxed = true)
+        var attempt = 0
+        var masterKeyDeletions = 0
+        val factory = {
+            attempt += 1
+            if (attempt == 1) corruptPrefs else recreatedPrefs
+        }
+
+        val store = AndroidTokenStore(context, factory, deleteMasterKey = { masterKeyDeletions += 1 })
+
+        assertEquals(2, attempt)
+        verify(exactly = 1) { context.deleteSharedPreferences(any()) }
+        assertEquals(1, masterKeyDeletions)
         assertNull(store.getToken())
     }
 
@@ -44,7 +105,7 @@ class TokenStoreTest {
     fun `saveToken and clear update both the backing prefs and the token flow`() = runTest {
         val prefs = FakeSharedPreferences()
         val context = mockk<Context>(relaxed = true)
-        val store = AndroidTokenStore(context) { prefs }
+        val store = AndroidTokenStore(context, prefsFactory = { prefs })
 
         store.saveToken("abc")
         assertEquals("abc", store.tokenFlow.value)

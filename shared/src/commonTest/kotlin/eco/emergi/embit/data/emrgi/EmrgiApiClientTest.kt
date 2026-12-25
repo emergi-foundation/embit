@@ -12,6 +12,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteChannel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -171,5 +172,16 @@ class EmrgiApiClientTest {
         assertFailsWith<CancellationException> {
             client.get<Ping>("/x")
         }
+    }
+
+    @Test
+    fun `a failing bodyAsText on a 409 maps to Network, not an escaped exception`() = runTest(UnconfinedTestDispatcher()) {
+        val engine = MockEngine {
+            val brokenBody = ByteChannel().apply { cancel(IllegalStateException("stream broke")) }
+            respond(content = brokenBody, status = HttpStatusCode.Conflict)
+        }
+        val result = buildClient(engine).get<Ping>("/x") as EmrgiResult.Failure
+
+        assertTrue(result.error is EmrgiApiError.Network)
     }
 }

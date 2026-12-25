@@ -79,19 +79,23 @@ class EmrgiApiClient(
     suspend inline fun <reified T> delete(path: String, flagGated: Boolean = false): EmrgiResult<T> =
         request(flagGated) { httpClient.delete(path) }
 
+    /**
+     * Everything that can fail on a live response — not just sending the request but also
+     * reading an error body ([errorFor]'s `bodyAsText()`) or decoding a success body
+     * (`response.body<T>()`) — is covered by this one try/catch, so a failure at any of those
+     * points maps to [EmrgiApiError.Network] instead of escaping as a raw exception.
+     * [CancellationException] always propagates to keep structured concurrency intact.
+     */
     suspend inline fun <reified T> request(
         flagGated: Boolean,
         crossinline call: suspend () -> HttpResponse
-    ): EmrgiResult<T> {
+    ): EmrgiResult<T> = try {
         syncBearerCacheWithTokenStore()
-        val response = try {
-            call()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return EmrgiResult.Failure(EmrgiApiError.Network(e))
-        }
-        return mapResponse(response, flagGated)
+        mapResponse(call(), flagGated)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        EmrgiResult.Failure(EmrgiApiError.Network(e))
     }
 
     suspend inline fun <reified T> mapResponse(response: HttpResponse, flagGated: Boolean): EmrgiResult<T> {
@@ -101,13 +105,7 @@ class EmrgiApiClient(
             return EmrgiResult.Failure(EmrgiApiError.Unauthorized)
         }
         errorFor(response, flagGated)?.let { return EmrgiResult.Failure(it) }
-        return try {
-            EmrgiResult.Success(response.body<T>())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            EmrgiResult.Failure(EmrgiApiError.Network(e))
-        }
+        return EmrgiResult.Success(response.body<T>())
     }
 
     suspend fun errorFor(response: HttpResponse, flagGated: Boolean): EmrgiApiError? = when (response.status.value) {

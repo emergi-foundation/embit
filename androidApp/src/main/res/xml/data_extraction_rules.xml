@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  android:dataExtractionRules target (API 31+ cloud backup and device-to-device transfer).
+  Same exclusions as backup_rules.xml, and for the same reason: the device identity and bearer
+  token are per-install secrets that must not clone onto a restored or transferred device.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="embit_token_store.xml" />
+        <exclude domain="sharedpref" path="embit_device_identity.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="embit_token_store.xml" />
+        <exclude domain="sharedpref" path="embit_device_identity.xml" />
+    </device-transfer>
+</data-extraction-rules>
