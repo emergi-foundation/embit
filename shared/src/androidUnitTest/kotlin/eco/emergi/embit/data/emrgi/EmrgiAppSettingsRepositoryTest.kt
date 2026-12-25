@@ -2,6 +2,9 @@ package eco.emergi.embit.data.emrgi
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import eco.emergi.embit.data.local.EmbitDatabase
+import eco.emergi.embit.domain.models.AnalyticsConsent
+import eco.emergi.embit.domain.models.EventPriority
+import eco.emergi.embit.domain.models.ParticipationSettings
 import eco.emergi.embit.domain.models.SyncInterval
 import eco.emergi.embit.domain.models.SyncSettings
 import eco.emergi.embit.domain.models.User
@@ -17,10 +20,18 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -42,7 +53,8 @@ class EmrgiAppSettingsRepositoryTest {
         engine: HttpClientEngine,
         tokenStore: TokenStore = FakeTokenStore(initialToken = "a-bearer-token"),
         database: EmbitDatabase = freshDatabase(),
-        userId: String = "member-1"
+        userId: String = "member-1",
+        backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob())
     ) = EmrgiAppSettingsRepository(
         apiClient = EmrgiApiClient(
             engine = engine,
@@ -52,8 +64,20 @@ class EmrgiAppSettingsRepositoryTest {
         ),
         tokenStore = tokenStore,
         database = database,
-        authRepository = FakeAuthRepository(currentUser = User(uid = userId))
+        authRepository = FakeAuthRepository(currentUser = User(uid = userId)),
+        backgroundScope = backgroundScope
     )
+
+    private fun bodyOf(request: io.ktor.client.request.HttpRequestData): String =
+        (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+
+    private suspend fun awaitUntil(maxYields: Int = 10_000, condition: () -> Boolean) {
+        var remaining = maxYields
+        while (!condition() && remaining > 0) {
+            yield()
+            remaining--
+        }
+    }
 
     private fun documentJson(theme: String = "system", updatedAt: Long = 100L, autoSync: Boolean = true) = """
         {
@@ -66,7 +90,7 @@ class EmrgiAppSettingsRepositoryTest {
     """.trimIndent()
 
     @Test
-    fun `round-trip GET then edit then PUT sends the last-seen updated_at and caches the result`() = runBlocking {
+    fun `round-trip GET edit PUT sends last-seen updated_at`() = runBlocking {
         var putBody: String? = null
         var putCount = 0
         val engine = MockEngine { request ->
@@ -74,7 +98,7 @@ class EmrgiAppSettingsRepositoryTest {
                 HttpMethod.Get -> respond(documentJson(theme = "system", updatedAt = 100L), HttpStatusCode.OK, jsonHeaders)
                 HttpMethod.Put -> {
                     putCount++
-                    putBody = (request.body as io.ktor.http.content.OutgoingContent.ByteArrayContent).bytes().decodeToString()
+                    putBody = bodyOf(request)
                     respond(documentJson(theme = "dark", updatedAt = 101L), HttpStatusCode.OK, jsonHeaders)
                 }
                 else -> error("unexpected ${request.method}")
@@ -93,12 +117,39 @@ class EmrgiAppSettingsRepositoryTest {
         assertTrue(putBody!!.contains("\"theme\":\"dark\""))
 
         val reread = repository.getUserPreferences()
-        // Reread performs a fresh GET (always-fresh reads); the cache itself is only used offline.
+        // A cached read always succeeds immediately; the cache is refreshed in the background.
         assertTrue(reread.isSuccess)
     }
 
     @Test
-    fun `409 on PUT refetches and merges, server wins untouched sections, then retries once`() = runBlocking {
+    fun `write with no prior read fetches server first`() = runBlocking {
+        var getCount = 0
+        var putBody: String? = null
+        val engine = MockEngine { request ->
+            when (request.method) {
+                HttpMethod.Get -> {
+                    getCount++
+                    respond(documentJson(theme = "system", updatedAt = 777L), HttpStatusCode.OK, jsonHeaders)
+                }
+                HttpMethod.Put -> {
+                    putBody = bodyOf(request)
+                    respond(documentJson(theme = "dark", updatedAt = 778L), HttpStatusCode.OK, jsonHeaders)
+                }
+                else -> error("unexpected ${request.method}")
+            }
+        }
+        val repository = repository(engine)
+
+        val result = repository.updateTheme("dark")
+
+        assertTrue(result.isSuccess)
+        assertEquals(1, getCount, "the very first write must fetch the server document before PUTting")
+        assertTrue(putBody!!.contains("\"updated_at\":777"), putBody)
+        assertFalse(putBody!!.contains("\"updated_at\":0"), "must never send the all-defaults updated_at=0: $putBody")
+    }
+
+    @Test
+    fun `409 on PUT refetches, merges, and retries once`() = runBlocking {
         var putCount = 0
         val engine = MockEngine { request ->
             when (request.method) {
@@ -112,8 +163,7 @@ class EmrgiAppSettingsRepositoryTest {
                     if (putCount == 1) {
                         respond("conflict", HttpStatusCode.Conflict)
                     } else {
-                        val body = (request.body as io.ktor.http.content.OutgoingContent.ByteArrayContent)
-                            .bytes().decodeToString()
+                        val body = bodyOf(request)
                         // The retried PUT must carry the server's untouched "sync" section
                         // (autoSyncEnabled=false) and this call's own edited theme.
                         assertTrue(body.contains("\"autoSyncEnabled\":false"), body)
@@ -142,7 +192,7 @@ class EmrgiAppSettingsRepositoryTest {
     }
 
     @Test
-    fun `offline (network error) on read serves the cached values`() = runBlocking {
+    fun `offline read serves cached values`() = runBlocking {
         val database = freshDatabase()
         val seedEngine = MockEngine { respond(documentJson(theme = "dark", updatedAt = 50L), HttpStatusCode.OK, jsonHeaders) }
         repository(seedEngine, database = database).getUserPreferences()
@@ -157,21 +207,72 @@ class EmrgiAppSettingsRepositoryTest {
     }
 
     @Test
-    fun `offline (network error) on write caches the edit locally and does not fail`() = runBlocking {
+    fun `reads serve cache immediately, refresh in background`() = runBlocking {
+        val database = freshDatabase()
+        val seedEngine = MockEngine { respond(documentJson(theme = "system", updatedAt = 50L), HttpStatusCode.OK, jsonHeaders) }
+        repository(seedEngine, database = database).getUserPreferences()
+
+        var getCount = 0
+        val refreshEngine = MockEngine { request ->
+            getCount++
+            respond(documentJson(theme = "dark", updatedAt = 60L), HttpStatusCode.OK, jsonHeaders)
+        }
+        val backgroundScope = CoroutineScope(SupervisorJob())
+        val repository = repository(refreshEngine, database = database, backgroundScope = backgroundScope)
+
+        val immediate = repository.getUserPreferences().getOrThrow()
+        assertEquals("system", immediate.theme, "a cached read must not wait on the network")
+
+        backgroundScope.coroutineContext[Job]!!.children.toList().joinAll()
+        assertEquals(1, getCount, "the background refresh must hit the network exactly once")
+
+        val afterRefresh = repository.getUserPreferences().getOrThrow()
+        assertEquals("dark", afterRefresh.theme, "the background refresh must update the cache for the next read")
+    }
+
+    @Test
+    fun `offline write caches dirty, retryPendingWrites flushes one PUT`() = runBlocking {
         val database = freshDatabase()
         val seedEngine = MockEngine { respond(documentJson(theme = "system", updatedAt = 50L), HttpStatusCode.OK, jsonHeaders) }
         repository(seedEngine, database = database).getUserPreferences()
 
         val offlineEngine = MockEngine { throw java.io.IOException("offline") }
-        val repository = repository(offlineEngine, database = database)
+        val offlineRepository = repository(offlineEngine, database = database)
 
-        val result = repository.updateTheme("dark")
+        val writeResult = offlineRepository.updateTheme("dark")
 
-        assertTrue(result.isFailure, "a write while offline cannot be confirmed by the server")
+        assertTrue(writeResult.isSuccess, "a write while offline must be cached locally, not fail")
+        val cachedAfterOffline = database.syncStateQueries.getSyncState("app_settings_cache").executeAsOneOrNull()?.value_
+        assertTrue(cachedAfterOffline != null && cachedAfterOffline.contains("\"theme\":\"dark\""), cachedAfterOffline)
+        val dirtyFlag = database.syncStateQueries.getSyncState("app_settings_dirty").executeAsOneOrNull()?.value_
+        assertEquals("true", dirtyFlag, "the failed write must be flagged dirty")
+
+        var putCount = 0
+        var putBody: String? = null
+        val onlineEngine = MockEngine { request ->
+            when (request.method) {
+                HttpMethod.Put -> {
+                    putCount++
+                    putBody = bodyOf(request)
+                    respond(documentJson(theme = "dark", updatedAt = 51L), HttpStatusCode.OK, jsonHeaders)
+                }
+                else -> error("unexpected ${request.method}")
+            }
+        }
+        val onlineRepository = repository(onlineEngine, database = database)
+
+        val flushed = onlineRepository.retryPendingWrites()
+
+        assertTrue(flushed.isSuccess)
+        assertEquals(1, putCount, "recovering from offline must flush exactly one PUT carrying the merged document")
+        assertTrue(putBody!!.contains("\"theme\":\"dark\""), putBody)
+        assertTrue(putBody!!.contains("\"updated_at\":50"), putBody)
+        val dirtyFlagAfterFlush = database.syncStateQueries.getSyncState("app_settings_dirty").executeAsOneOrNull()?.value_
+        assertEquals("false", dirtyFlagAfterFlush, "the dirty flag must be cleared once the flush succeeds")
     }
 
     @Test
-    fun `local-only mode (no bearer token) never makes an HTTP request for settings`() = runBlocking {
+    fun `local-only mode never makes an HTTP request`() = runBlocking {
         var requestCount = 0
         val engine = MockEngine { request ->
             requestCount++
@@ -191,15 +292,38 @@ class EmrgiAppSettingsRepositoryTest {
     }
 
     @Test
-    fun `sync, participation and analytics-consent sections round-trip through the same document`() = runBlocking {
+    fun `observeUserPreferences emits again after a PUT`() = runBlocking {
         val engine = MockEngine { request ->
             when (request.method) {
-                HttpMethod.Get -> respond(documentJson(), HttpStatusCode.OK, jsonHeaders)
-                HttpMethod.Put -> respond(
-                    documentJson(updatedAt = 101L).replace("\"autoSyncEnabled\": true", "\"autoSyncEnabled\": false"),
-                    HttpStatusCode.OK,
-                    jsonHeaders
-                )
+                HttpMethod.Get -> respond(documentJson(theme = "system", updatedAt = 100L), HttpStatusCode.OK, jsonHeaders)
+                HttpMethod.Put -> respond(documentJson(theme = "dark", updatedAt = 101L), HttpStatusCode.OK, jsonHeaders)
+                else -> error("unexpected ${request.method}")
+            }
+        }
+        val repository = repository(engine)
+        repository.getUserPreferences() // seed the cache with "system"
+
+        val emissions = mutableListOf<String>()
+        val collectJob = launch { repository.observeUserPreferences().collect { emissions.add(it.theme) } }
+        awaitUntil { emissions.isNotEmpty() }
+
+        repository.updateTheme("dark")
+        awaitUntil { emissions.size >= 2 }
+        collectJob.cancel()
+
+        assertEquals(listOf("system", "dark"), emissions)
+    }
+
+    @Test
+    fun `sync settings round-trip`() = runBlocking {
+        var putBody: String? = null
+        val engine = MockEngine { request ->
+            when (request.method) {
+                HttpMethod.Get -> respond(documentJson(updatedAt = 100L, autoSync = true), HttpStatusCode.OK, jsonHeaders)
+                HttpMethod.Put -> {
+                    putBody = bodyOf(request)
+                    respond(documentJson(updatedAt = 101L, autoSync = false), HttpStatusCode.OK, jsonHeaders)
+                }
                 else -> error("unexpected ${request.method}")
             }
         }
@@ -211,5 +335,59 @@ class EmrgiAppSettingsRepositoryTest {
         val saved = repository.saveSyncSettings(SyncSettings(autoSyncEnabled = false, syncInterval = SyncInterval.DAILY))
 
         assertTrue(saved.isSuccess)
+        assertTrue(putBody!!.contains("\"updated_at\":100"), putBody)
+        assertTrue(putBody!!.contains("\"autoSyncEnabled\":false"), putBody)
+    }
+
+    @Test
+    fun `participation settings round-trip`() = runBlocking {
+        var putBody: String? = null
+        val engine = MockEngine { request ->
+            when (request.method) {
+                HttpMethod.Get -> respond(documentJson(updatedAt = 100L), HttpStatusCode.OK, jsonHeaders)
+                HttpMethod.Put -> {
+                    putBody = bodyOf(request)
+                    respond(documentJson(updatedAt = 101L), HttpStatusCode.OK, jsonHeaders)
+                }
+                else -> error("unexpected ${request.method}")
+            }
+        }
+        val repository = repository(engine)
+
+        val before = repository.getParticipationSettings().getOrThrow()
+        assertFalse(before.enabled)
+
+        val saved = repository.saveParticipationSettings(
+            ParticipationSettings(enabled = true, minimumPriority = EventPriority.HIGH)
+        )
+
+        assertTrue(saved.isSuccess)
+        assertTrue(putBody!!.contains("\"updated_at\":100"), putBody)
+        assertTrue(putBody!!.contains("\"enabled\":true"), putBody)
+    }
+
+    @Test
+    fun `analytics consent round-trip`() = runBlocking {
+        var putBody: String? = null
+        val engine = MockEngine { request ->
+            when (request.method) {
+                HttpMethod.Get -> respond(documentJson(updatedAt = 100L), HttpStatusCode.OK, jsonHeaders)
+                HttpMethod.Put -> {
+                    putBody = bodyOf(request)
+                    respond(documentJson(updatedAt = 101L), HttpStatusCode.OK, jsonHeaders)
+                }
+                else -> error("unexpected ${request.method}")
+            }
+        }
+        val repository = repository(engine)
+
+        val before = repository.getAnalyticsConsent().getOrThrow()
+        assertTrue(before.analyticsEnabled)
+
+        val saved = repository.saveAnalyticsConsent(AnalyticsConsent(analyticsEnabled = false))
+
+        assertTrue(saved.isSuccess)
+        assertTrue(putBody!!.contains("\"updated_at\":100"), putBody)
+        assertTrue(putBody!!.contains("\"analyticsEnabled\":false"), putBody)
     }
 }

@@ -13,11 +13,14 @@ import eco.emergi.embit.data.firebase.FirestoreSyncRepository
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.repositories.VppRepositoryImpl
 import eco.emergi.embit.domain.repositories.BatteryMonitorServiceFactory
+import eco.emergi.embit.domain.repositories.IAnalyticsConsentRepository
 import eco.emergi.embit.domain.repositories.IAnalyticsRepository
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IFeedbackRepository
 import eco.emergi.embit.domain.repositories.IGridDataRepository
+import eco.emergi.embit.domain.repositories.IParticipationSettingsRepository
 import eco.emergi.embit.domain.repositories.ISyncRepository
+import eco.emergi.embit.domain.repositories.ISyncSettingsRepository
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import eco.emergi.embit.domain.repositories.IVppRepository
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
@@ -31,6 +34,7 @@ import eco.emergi.embit.platform.TokenStore
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
 import org.koin.core.module.Module
+import org.koin.dsl.binds
 import org.koin.dsl.module
 
 /**
@@ -67,15 +71,22 @@ actual fun platformModule(): Module = module {
         FirebaseAuthRepository()
     }
 
-    // App Settings / User Preferences Repository (emrgi backend, GET/PUT /api/v1/me/app-settings)
-    single<IUserPreferencesRepository> {
+    // App Settings / User Preferences Repository (emrgi backend, GET/PUT /api/v1/me/app-settings).
+    // Also backs the sync-settings, VPP-participation and analytics-consent slices of the same
+    // document; all four interfaces resolve to this one instance.
+    single {
         EmrgiAppSettingsRepository(
             apiClient = get(),
             tokenStore = get(),
             database = get(),
             authRepository = get()
         )
-    }
+    } binds arrayOf(
+        IUserPreferencesRepository::class,
+        ISyncSettingsRepository::class,
+        IParticipationSettingsRepository::class,
+        IAnalyticsConsentRepository::class
+    )
 
     // Sync Repository (Firestore)
     single<ISyncRepository> {
