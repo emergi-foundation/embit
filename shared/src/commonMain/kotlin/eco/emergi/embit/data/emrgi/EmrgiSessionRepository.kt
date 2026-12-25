@@ -53,7 +53,12 @@ class EmrgiSessionRepository(
                 tokenStore.saveToken(result.data.token)
                 AuthState.SignedIn
             }
-            is EmrgiResult.Failure -> mapFailure(result.error)
+            is EmrgiResult.Failure -> {
+                // A 403 means membership was checked and denied; any bearer left over from a
+                // previous session (e.g. membership was since revoked) is no longer valid either.
+                if (result.error is EmrgiApiError.Forbidden) clearSession()
+                mapFailure(result.error)
+            }
         }
     }
 

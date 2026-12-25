@@ -50,6 +50,12 @@ class AuthViewModel(
     private val _isNewUser = MutableStateFlow(false)
     val isNewUser: StateFlow<Boolean> = _isNewUser.asStateFlow()
 
+    // Set as soon as the corresponding flow *starts* (not once it succeeds), so a phone
+    // auto-verification (onVerificationCompleted, which never calls confirmCode()) is still
+    // attributed to "phone" rather than left unknown.
+    private val _authMethodUsed = MutableStateFlow<String?>(null)
+    val authMethodUsed: StateFlow<String?> = _authMethodUsed.asStateFlow()
+
     // Guards completeFirebaseSignIn() against exchanging twice for the same Firebase user:
     // confirmCode()/signInWithGoogle() call it directly on their own success, and phone
     // auto-verification (onVerificationCompleted, with no confirmCode() call at all) can only
@@ -58,23 +64,33 @@ class AuthViewModel(
     private var exchangedForUid: String? = null
 
     init {
-        observeFirebaseAuthState()
+        // observeSignedOut() is started immediately, before the session restore below, so a
+        // 401 on the restore's own GET /api/v1/me (handled generically by EmrgiApiClient,
+        // which fires SignedOutSignal) is guaranteed to already have run its Firebase
+        // sign-out by the time observeFirebaseAuthState() starts watching Firebase state.
         observeSignedOut()
-        restoreSession()
+        viewModelScope.launch { restoreSessionThenObserveFirebase() }
     }
 
     /**
      * Validates any bearer already in [eco.emergi.embit.platform.TokenStore] against the
      * backend (`GET /api/v1/me` via [EmrgiSessionRepository.restoreSession]) instead of
-     * trusting it blindly, and moves [authState] to the outcome. No stored bearer resolves to
-     * [AuthState.Unauthenticated] without any network call.
+     * trusting it blindly, and moves [authState] to the outcome, before starting to observe
+     * Firebase auth state. This ordering is what makes a persisted Firebase user get
+     * exchanged only when no bearer was already stored: when the stored bearer is still
+     * valid, [exchangedForUid] is set from it so the (likely still-Authenticated) Firebase
+     * user observed right afterwards isn't redundantly re-exchanged; when the bearer is
+     * rejected (401), [observeSignedOut] has already signed out of Firebase by this point, so
+     * there is no persisted user left to exchange at all.
      */
-    private fun restoreSession() {
-        viewModelScope.launch {
-            sessionRepository.restoreSession()?.let { restored ->
-                _authState.value = restored
+    private suspend fun restoreSessionThenObserveFirebase() {
+        sessionRepository.restoreSession()?.let { restored ->
+            _authState.value = restored
+            if (restored == AuthState.SignedIn) {
+                authRepository.getCurrentUser()?.let { exchangedForUid = it.uid }
             }
         }
+        observeFirebaseAuthState()
     }
 
     /**
@@ -98,12 +114,15 @@ class AuthViewModel(
 
     /**
      * Reacts to a 401 on any later emrgi call ([SignedOutSignal], fired by [EmrgiApiClient]):
-     * drop back to signed-out state.
+     * drop back to signed-out state, and sign out of Firebase too (not just drop the emrgi
+     * bearer) so no other ViewModel observing the still-persisted Firebase user re-exchanges it.
      */
     private fun observeSignedOut() {
         viewModelScope.launch {
             signedOutSignal.events.collect {
                 exchangedForUid = null
+                _authMethodUsed.value = null
+                authRepository.signOut()
                 _authState.value = AuthState.Unauthenticated
                 _currentUser.value = null
             }
@@ -114,6 +133,7 @@ class AuthViewModel(
      * Start Firebase phone-number verification: sends an SMS code to [phoneE164].
      */
     fun startPhoneVerification(phoneE164: String) {
+        _authMethodUsed.value = "phone"
         viewModelScope.launch {
             _uiState.value = AuthUiState.Loading
 
@@ -145,6 +165,7 @@ class AuthViewModel(
      * Sign in with a Google ID token and, on success, exchange it for an emrgi session.
      */
     fun signInWithGoogle(idToken: String) {
+        _authMethodUsed.value = "google"
         viewModelScope.launch {
             _uiState.value = AuthUiState.Loading
 
@@ -157,11 +178,14 @@ class AuthViewModel(
 
     /**
      * Firebase authenticated [user]; exchange its ID token for an emrgi bearer session
-     * (`POST /auth/firebase/exchange`) and move [authState] to the outcome.
+     * (`POST /auth/firebase/exchange`) and move [authState] to the outcome. [exchangedForUid]
+     * is recorded only once that exchange reaches an authoritative outcome (SignedIn or
+     * NotAMember), not merely on attempting it: a transient failure (5xx/network, mapped to
+     * [AuthState.Error]) leaves it unset, so a retry for the same uid (e.g. the user tapping
+     * sign-in again) performs the exchange again instead of being silently skipped.
      */
     private suspend fun completeFirebaseSignIn(user: User) {
         if (exchangedForUid == user.uid) return
-        exchangedForUid = user.uid
 
         _currentUser.value = user
 
@@ -173,6 +197,7 @@ class AuthViewModel(
 
         when (val state = sessionRepository.exchange(idToken, deviceIdentity.getOrCreateDeviceId())) {
             AuthState.SignedIn -> {
+                exchangedForUid = user.uid
                 // isNewUser is set before authState/uiState flip to their "signed in" value:
                 // a collector reacting to either of those (e.g. LoginScreen's
                 // LaunchedEffect(authState) reading isNewUser to decide where to navigate) must
@@ -183,6 +208,7 @@ class AuthViewModel(
                 _uiState.value = AuthUiState.Success("Signed in successfully")
             }
             is AuthState.NotAMember -> {
+                exchangedForUid = user.uid
                 _authState.value = state
                 _uiState.value = AuthUiState.Success("Signed in; not yet an emrgi member")
             }
@@ -208,6 +234,7 @@ class AuthViewModel(
         authRepository.continueLocalOnly()
         viewModelScope.launch { sessionRepository.clearSession() }
         exchangedForUid = null
+        _authMethodUsed.value = null
         _authState.value = AuthState.Unauthenticated
         _currentUser.value = null
     }
@@ -224,6 +251,7 @@ class AuthViewModel(
                 .onSuccess {
                     sessionRepository.clearSession()
                     exchangedForUid = null
+                    _authMethodUsed.value = null
                     _authState.value = AuthState.Unauthenticated
                     _currentUser.value = null
                     _uiState.value = AuthUiState.Success("Signed out successfully")

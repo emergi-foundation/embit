@@ -240,6 +240,82 @@ class AuthViewModelTest {
     }
 
     @Test
+    fun aValidatedStoredBearerPreventsReExchangingTheStillPersistedFirebaseUser() = runTest {
+        // A valid stored bearer plus a persisted Firebase user (as if a previous session
+        // already exchanged it): restoreSession() validates the bearer first, and the
+        // persisted Firebase user below must never be re-exchanged once that is settled.
+        val testUser = createTestUser()
+        // Set on the existing fake *before* the ViewModel is constructed, so its Firebase
+        // auth state is already "Authenticated" by the time observeFirebaseAuthState() starts
+        // collecting - modeling a Firebase sign-in persisted from a previous app launch.
+        fakeAuthRepository.emitAuthState(AuthState.Authenticated(testUser))
+        fakeAuthRepository.setCurrentUser(testUser)
+        tokenStore.saveToken("valid-bearer")
+        var exchangeCalled = false
+        val meEngine = MockEngine { request ->
+            if (request.url.encodedPath == "/auth/firebase/exchange") {
+                exchangeCalled = true
+            }
+            respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+        }
+
+        val viewModel = createViewModel(meEngine)
+        viewModel.authState.first { it == AuthState.SignedIn }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertFalse(exchangeCalled, "a validated stored bearer must never fall through to re-exchanging the persisted Firebase user")
+        assertEquals("valid-bearer", tokenStore.getToken())
+    }
+
+    @Test
+    fun authMethodUsedIsSetToPhoneAssoonAsVerificationStartsSoAutoVerifyIsAttributedCorrectly() = runTest {
+        val testUser = createTestUser()
+        val viewModel = createViewModel(signedInEngine())
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertNull(viewModel.authMethodUsed.value)
+
+        fakeAuthRepository.setStartPhoneVerificationResult(Result.success(Unit))
+        viewModel.startPhoneVerification("+15551234567")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("phone", viewModel.authMethodUsed.value)
+
+        // Phone auto-verification: Firebase signs in directly, no confirmCode() call at all.
+        fakeAuthRepository.emitAuthState(AuthState.Authenticated(testUser))
+        viewModel.authState.first { it == AuthState.SignedIn }
+
+        assertEquals("phone", viewModel.authMethodUsed.value)
+    }
+
+    @Test
+    fun transientExchangeFailureClearsTheGuardSoARetryForTheSameUidExchangesAgain() = runTest {
+        val testUser = createTestUser()
+        var exchangeAttempts = 0
+        val engine = MockEngine {
+            exchangeAttempts += 1
+            if (exchangeAttempts == 1) {
+                respond(content = "", status = HttpStatusCode.InternalServerError)
+            } else {
+                respond(content = """{"token":"session-abc"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+            }
+        }
+        val viewModel = createViewModel(engine)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeAuthRepository.setConfirmCodeResult(AuthResult.Success(testUser))
+        viewModel.confirmCode("123456")
+        viewModel.authState.first { it is AuthState.Error }
+
+        // Retry for the same Firebase user (e.g. the user tapping sign-in again): must perform
+        // the exchange again rather than being silently skipped by the exchangedForUid guard.
+        viewModel.confirmCode("123456")
+        viewModel.authState.first { it == AuthState.SignedIn }
+
+        assertEquals(2, exchangeAttempts)
+    }
+
+    @Test
     fun signinwithgoogleThenExchange200SetsIsNewUserFlag() = runTest {
         val testUser = createTestUser(email = "google@example.com", displayName = "Google User")
         val viewModel = createViewModel(signedInEngine())
@@ -326,6 +402,9 @@ class AuthViewModelTest {
 
         assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
         assertNull(viewModel.currentUser.value)
+        // Not just the emrgi bearer: Firebase itself must be signed out too, so no other
+        // ViewModel observing the (otherwise still-persisted) Firebase user re-exchanges it.
+        assertTrue(fakeAuthRepository.signOutCalled)
     }
 
     @Test
@@ -518,6 +597,8 @@ class AuthViewModelTest {
         private var signOutResult: Result<Unit> = Result.success(Unit)
         var continueLocalOnlyCalled = false
             private set
+        var signOutCalled = false
+            private set
 
         fun setCurrentUser(user: User?) {
             currentUser = user
@@ -559,7 +640,15 @@ class AuthViewModelTest {
 
         override suspend fun getIdToken(forceRefresh: Boolean): String? = "fake-firebase-id-token"
 
-        override suspend fun signOut(): Result<Unit> = signOutResult
+        override suspend fun signOut(): Result<Unit> {
+            signOutCalled = true
+            // Mirrors FirebaseAuthRepository, where firebaseAuth.signOut() always runs and
+            // its AuthStateListener always reports Unauthenticated afterwards, regardless of
+            // the Result this method itself returns.
+            currentUser = null
+            authStateFlow.value = AuthState.Unauthenticated
+            return signOutResult
+        }
 
         override fun continueLocalOnly() {
             continueLocalOnlyCalled = true

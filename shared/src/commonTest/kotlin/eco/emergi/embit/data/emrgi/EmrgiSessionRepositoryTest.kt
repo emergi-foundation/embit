@@ -90,6 +90,38 @@ class EmrgiSessionRepositoryTest {
         }
 
     @Test
+    fun `exchange 403 clears any previously stored bearer and invalidates the Ktor bearer cache`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val tokenStore = FakeTokenStore(initialToken = "old-bearer-from-a-previous-session")
+            var capturedAuthHeader: String? = "unset"
+            val engine = MockEngine { request ->
+                if (request.url.encodedPath == "/auth/firebase/exchange") {
+                    respond(
+                        content = """{"detail":"not a member","join_url":"https://www.emrgi.coop/join"}""",
+                        status = HttpStatusCode.Forbidden,
+                        headers = jsonHeaders
+                    )
+                } else {
+                    capturedAuthHeader = request.headers[HttpHeaders.Authorization]
+                    respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+                }
+            }
+            val (repo, apiClient) = buildRepo(engine, tokenStore)
+
+            val state = repo.exchange(idToken = "firebase-id-token", deviceKey = "device-key-1")
+
+            assertEquals(AuthState.NotAMember("https://www.emrgi.coop/join"), state)
+            assertNull(tokenStore.getToken())
+
+            apiClient.get<MeResponse>("/api/v1/me")
+
+            assertNull(
+                capturedAuthHeader,
+                "the next request after a 403 exchange must carry no Authorization header"
+            )
+        }
+
+    @Test
     fun `a later 401 clears the stored bearer`() = runTest(UnconfinedTestDispatcher()) {
         val tokenStore = FakeTokenStore()
         var requestCount = 0

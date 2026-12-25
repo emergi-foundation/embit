@@ -112,15 +112,16 @@ fun LoginScreen(
     val authState by viewModel.authState.collectAsState()
     val isNewUser by viewModel.isNewUser.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
+    // Which provider is actually in use, owned by the ViewModel (set as soon as the
+    // corresponding flow starts) so a phone auto-verification - which completes sign-in
+    // without this screen ever calling confirmCode() - is still attributed correctly.
+    val authMethodUsed by viewModel.authMethodUsed.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
     var phoneNumber by remember { mutableStateOf("") }
     var verificationCode by remember { mutableStateOf("") }
     var codeSent by rememberSaveable { mutableStateOf(false) }
-    // Which provider actually completed sign-in, set right before the call that leads to it
-    // (confirmCode for phone, signInWithGoogle for Google) rather than guessed from UI state.
-    var authMethodUsed by remember { mutableStateOf<String?>(null) }
 
     // One Tap launcher
     val oneTapLauncher = rememberLauncherForActivityResult(
@@ -130,7 +131,6 @@ fun LoginScreen(
             result.data?.let { data ->
                 val idToken = googleSignInManager.getGoogleIdToken(data)
                 if (idToken != null) {
-                    authMethodUsed = "google"
                     viewModel.signInWithGoogle(idToken)
                 } else {
                     scope.launch {
@@ -311,7 +311,6 @@ fun LoginScreen(
                         keyboardActions = KeyboardActions(
                             onDone = {
                                 if (verificationCode.isNotBlank()) {
-                                    authMethodUsed = "phone"
                                     viewModel.confirmCode(verificationCode)
                                 }
                             }
@@ -326,7 +325,6 @@ fun LoginScreen(
 
                     Button(
                         onClick = {
-                            authMethodUsed = "phone"
                             viewModel.confirmCode(verificationCode)
                         },
                         modifier = Modifier

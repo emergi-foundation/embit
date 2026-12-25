@@ -46,7 +46,7 @@ import javax.inject.Inject
  * - AnalyticsManager, CrashlyticsManager, RemoteConfigManager
  *
  * Must instantiate manually (depend on Koin):
- * - AppStateManager (needs ObserveAuthStateUseCase, BidirectionalSyncUseCase)
+ * - AppStateManager (needs TokenStore, BidirectionalSyncUseCase)
  */
 @HiltAndroidApp
 class EmbitApplication : Application() {
@@ -85,7 +85,7 @@ class EmbitApplication : Application() {
         // These can't be Hilt-injected because they need Koin use cases
         appStateManager = AppStateManager(
             context = this,
-            observeAuthStateUseCase = GlobalContext.get().get(),
+            tokenStore = GlobalContext.get().get(),
             bidirectionalSyncUseCase = GlobalContext.get().get()
         )
 
