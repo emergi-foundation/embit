@@ -2,7 +2,6 @@ package eco.emergi.embit.test.fakes
 
 import eco.emergi.embit.domain.models.DemandResponseEvent
 import eco.emergi.embit.domain.models.EventPerformance
-import eco.emergi.embit.domain.models.ParticipationSettings
 import eco.emergi.embit.domain.repositories.IVppRepository
 import eco.emergi.embit.domain.repositories.VppStats
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,25 +17,11 @@ import kotlinx.coroutines.flow.StateFlow
 class FakeVppRepository(
     private val callLog: MutableList<String> = mutableListOf()
 ) : IVppRepository {
-    var participationSettings: ParticipationSettings? = null
     var saveEventPerformanceError: Throwable? = null
 
     private val activeEventsFlow = MutableStateFlow<List<DemandResponseEvent>>(emptyList())
 
-    var getParticipationSettingsCallCount = 0
-        private set
     val saveEventPerformanceCalls = mutableListOf<EventPerformance>()
-
-    override suspend fun getParticipationSettings(): ParticipationSettings {
-        getParticipationSettingsCallCount++
-        callLog.add("getParticipationSettings")
-        return participationSettings
-            ?: error("FakeVppRepository.participationSettings was not configured")
-    }
-
-    override suspend fun updateParticipationSettings(settings: ParticipationSettings) {
-        participationSettings = settings
-    }
 
     override fun observeActiveEvents(): StateFlow<List<DemandResponseEvent>> = activeEventsFlow
 

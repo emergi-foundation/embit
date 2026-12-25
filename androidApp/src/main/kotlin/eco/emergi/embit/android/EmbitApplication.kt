@@ -14,7 +14,7 @@ import eco.emergi.embit.android.di.apiConfigModule
 import eco.emergi.embit.di.platformModule
 import eco.emergi.embit.di.sharedModule
 import eco.emergi.embit.domain.models.AuthState
-import eco.emergi.embit.domain.repositories.IAnalyticsRepository
+import eco.emergi.embit.domain.repositories.IAnalyticsConsentRepository
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
 import kotlinx.coroutines.CoroutineScope
@@ -146,11 +146,11 @@ class EmbitApplication : Application() {
     private fun observeAnalyticsConsent() {
         applicationScope.launch {
             try {
-                // Get analytics repository from Koin
-                val analyticsRepository = GlobalContext.get().get<IAnalyticsRepository>()
+                // Get analytics consent repository from Koin
+                val analyticsConsentRepository = GlobalContext.get().get<IAnalyticsConsentRepository>()
 
                 // Observe consent changes
-                analyticsRepository.getAnalyticsConsent()
+                analyticsConsentRepository.getAnalyticsConsent()
                     .collectLatest { consent ->
                         // Apply consent settings to Analytics
                         analyticsManager.setAnalyticsEnabled(consent.analyticsEnabled)

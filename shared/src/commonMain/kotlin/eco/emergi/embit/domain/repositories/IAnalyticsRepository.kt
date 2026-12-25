@@ -1,29 +1,12 @@
 package eco.emergi.embit.domain.repositories
 
-import eco.emergi.embit.domain.models.AnalyticsConsent
-import kotlinx.coroutines.flow.Flow
-
 /**
  * Repository interface for analytics data operations.
  *
- * Manages user consent and aggregated analytics data in Firestore.
+ * Manages aggregated analytics data in Firestore. Consent moved to
+ * [IAnalyticsConsentRepository] (`/api/v1/me/app-settings`, card EMBIT-A5).
  */
 interface IAnalyticsRepository {
-    /**
-     * Get user's analytics consent preferences.
-     *
-     * @return Flow of AnalyticsConsent
-     */
-    fun getAnalyticsConsent(): Flow<AnalyticsConsent>
-
-    /**
-     * Update user's analytics consent preferences.
-     *
-     * @param consent Updated consent preferences
-     * @return Result indicating success or failure
-     */
-    suspend fun updateAnalyticsConsent(consent: AnalyticsConsent): Result<Unit>
-
     /**
      * Save daily battery health metrics to Firestore.
      *

@@ -5,19 +5,23 @@ import com.google.firebase.auth.ktx.auth
 import com.google.firebase.firestore.ktx.firestore
 import com.google.firebase.ktx.Firebase
 import eco.emergi.embit.data.api.GridDataRepository
+import eco.emergi.embit.data.emrgi.EmrgiAppSettingsRepository
 import eco.emergi.embit.data.emrgi.EmrgiSyncRepository
 import eco.emergi.embit.data.firebase.FirebaseAnalyticsRepository
 import eco.emergi.embit.data.firebase.FirebaseAuthRepository
 import eco.emergi.embit.data.firebase.FirebaseFeedbackRepository
-import eco.emergi.embit.data.firebase.FirebaseUserPreferencesRepository
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.repositories.VppRepositoryImpl
 import eco.emergi.embit.domain.repositories.BatteryMonitorServiceFactory
+import eco.emergi.embit.domain.repositories.IAnalyticsConsentRepository
 import eco.emergi.embit.domain.repositories.IAnalyticsRepository
+import eco.emergi.embit.domain.repositories.IAppSettingsRepository
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IFeedbackRepository
 import eco.emergi.embit.domain.repositories.IGridDataRepository
+import eco.emergi.embit.domain.repositories.IParticipationSettingsRepository
 import eco.emergi.embit.domain.repositories.ISyncRepository
+import eco.emergi.embit.domain.repositories.ISyncSettingsRepository
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import eco.emergi.embit.domain.repositories.IVppRepository
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
@@ -31,6 +35,7 @@ import eco.emergi.embit.platform.TokenStore
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
 import org.koin.core.module.Module
+import org.koin.dsl.binds
 import org.koin.dsl.module
 
 /**
@@ -67,12 +72,22 @@ actual fun platformModule(): Module = module {
         FirebaseAuthRepository()
     }
 
-    // User Preferences Repository (Firestore)
-    single<IUserPreferencesRepository> {
-        FirebaseUserPreferencesRepository(
-            authRepository = get()
+    // App settings (sync settings, user preferences, participation settings, analytics
+    // consent): one GET/PUT /api/v1/me/app-settings document, one Koin singleton bound to all
+    // four repository interfaces plus the cross-cutting retry-pending-writes interface.
+    single {
+        EmrgiAppSettingsRepository(
+            apiClient = get(),
+            syncStateStore = get(),
+            tokenStore = get()
         )
-    }
+    } binds arrayOf(
+        IUserPreferencesRepository::class,
+        ISyncSettingsRepository::class,
+        IParticipationSettingsRepository::class,
+        IAnalyticsConsentRepository::class,
+        IAppSettingsRepository::class
+    )
 
     // Sync Repository (emrgi backend)
     single<ISyncRepository> {
@@ -142,7 +157,8 @@ actual fun platformModule(): Module = module {
             batteryRepository = get(),
             authRepository = get(),
             context = get(),
-            deviceIdentity = get()
+            deviceIdentity = get(),
+            appSettingsRepository = get()
         )
     }
 

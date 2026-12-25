@@ -67,21 +67,6 @@ interface ISyncRepository {
     suspend fun getUserDevices(): Result<List<DeviceInfo>>
 
     /**
-     * Save sync settings to the cloud
-     *
-     * @param settings Sync settings to save
-     * @return Result indicating success or failure
-     */
-    suspend fun saveSyncSettings(settings: SyncSettings): Result<Unit>
-
-    /**
-     * Get sync settings from the cloud
-     *
-     * @return Sync settings or default if not found
-     */
-    suspend fun getSyncSettings(): Result<SyncSettings>
-
-    /**
      * Delete all synced data for the current user
      * WARNING: This is a destructive operation
      *

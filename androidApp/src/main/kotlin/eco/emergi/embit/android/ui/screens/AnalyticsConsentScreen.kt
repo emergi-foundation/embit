@@ -16,7 +16,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import eco.emergi.embit.android.R
 import eco.emergi.embit.domain.models.AnalyticsConsent
-import eco.emergi.embit.domain.repositories.IAnalyticsRepository
+import eco.emergi.embit.domain.repositories.IAnalyticsConsentRepository
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -31,7 +31,7 @@ fun AnalyticsConsentScreen(
     onSkip: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val analyticsRepository: IAnalyticsRepository = koinInject()
+    val analyticsConsentRepository: IAnalyticsConsentRepository = koinInject()
 
     var analyticsEnabled by remember { mutableStateOf(true) }
     var crashlyticsEnabled by remember { mutableStateOf(true) }
@@ -51,7 +51,7 @@ fun AnalyticsConsentScreen(
                 personalizedRecommendationsEnabled = personalizedRecommendationsEnabled
             )
 
-            analyticsRepository.updateAnalyticsConsent(consent)
+            analyticsConsentRepository.updateAnalyticsConsent(consent)
                 .onSuccess {
                     onComplete()
                 }

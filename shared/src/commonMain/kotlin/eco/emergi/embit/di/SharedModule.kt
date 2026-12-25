@@ -170,13 +170,13 @@ val sharedModule = module {
 
     factory {
         GetSyncSettingsUseCase(
-            syncRepository = get()
+            syncSettingsRepository = get()
         )
     }
 
     factory {
         SaveSyncSettingsUseCase(
-            syncRepository = get()
+            syncSettingsRepository = get()
         )
     }
 
@@ -247,7 +247,8 @@ val sharedModule = module {
     factory {
         ParticipateInDREventUseCase(
             vppExecutor = get(),
-            repository = get()
+            repository = get(),
+            participationSettingsRepository = get()
         )
     }
 }

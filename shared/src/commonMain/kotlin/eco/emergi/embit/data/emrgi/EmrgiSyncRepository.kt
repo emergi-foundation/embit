@@ -3,7 +3,6 @@ package eco.emergi.embit.data.emrgi
 import eco.emergi.embit.data.local.SyncStateStore
 import eco.emergi.embit.domain.models.DeviceInfo
 import eco.emergi.embit.domain.models.SyncResult
-import eco.emergi.embit.domain.models.SyncSettings
 import eco.emergi.embit.domain.models.SyncStatus
 import eco.emergi.embit.domain.models.SyncableBatteryReading
 import eco.emergi.embit.domain.repositories.IBatteryRepository
@@ -16,7 +15,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 
@@ -31,10 +29,8 @@ import kotlinx.serialization.json.JsonElement
  * readings endpoints are gated behind the `embit_sync_v1` feature flag: a 404 there means the
  * flag is off, not a missing resource.
  *
- * Sync settings and the device list are not yet backed by a backend endpoint (that lands with
- * the `/me/app-settings` card); they are persisted locally via [syncStateStore] in the
- * meantime so [eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase] and friends keep
- * working end to end.
+ * The device list is not yet backed by a backend endpoint; sync settings moved to
+ * [EmrgiAppSettingsRepository] (`/api/v1/me/app-settings`, card EMBIT-A5).
  */
 class EmrgiSyncRepository(
     private val apiClient: EmrgiApiClient,
@@ -281,18 +277,6 @@ class EmrgiSyncRepository(
             is EmrgiResult.Failure -> Result.failure(Exception(describe(result.error)))
         }
 
-    override suspend fun saveSyncSettings(settings: SyncSettings): Result<Unit> {
-        syncStateStore.set(KEY_SYNC_SETTINGS, json.encodeToString(settings))
-        return Result.success(Unit)
-    }
-
-    override suspend fun getSyncSettings(): Result<SyncSettings> {
-        val stored = syncStateStore.get(KEY_SYNC_SETTINGS)
-            ?: return Result.success(SyncSettings())
-        return runCatching { json.decodeFromString(SyncSettings.serializer(), stored) }
-            .recoverCatching { SyncSettings() }
-    }
-
     override suspend fun getPendingSyncCount(): Int =
         batteryRepository.getUnsyncedReadingsCount().getOrNull()?.toInt() ?: 0
 
@@ -361,7 +345,6 @@ class EmrgiSyncRepository(
         private const val DEFAULT_RETRY_AFTER_SECONDS = 10
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_RESTORE_CURSOR = "restore_cursor"
-        private const val KEY_SYNC_SETTINGS = "sync_settings"
         private const val KEY_RATE_LIMITED_UNTIL = "rate_limited_until"
     }
 }
