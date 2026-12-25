@@ -38,7 +38,7 @@ class ObserveVppNavVisibleUseCaseTest {
             }
             val tokenStore = FakeTokenStore(initialToken = null)
             val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
-            val useCase = ObserveVppNavVisibleUseCase(tokenStore, EmrgiFeatureFlags(apiClient))
+            val useCase = ObserveVppNavVisibleUseCase(tokenStore, EmrgiFeatureFlags(apiClient, tokenStore))
 
             assertEquals(false, useCase().first(), "signed out: never even calls the flags endpoint")
 
@@ -56,7 +56,7 @@ class ObserveVppNavVisibleUseCaseTest {
         }
         val tokenStore = FakeTokenStore(initialToken = null)
         val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
-        val useCase = ObserveVppNavVisibleUseCase(tokenStore, EmrgiFeatureFlags(apiClient))
+        val useCase = ObserveVppNavVisibleUseCase(tokenStore, EmrgiFeatureFlags(apiClient, tokenStore))
 
         assertEquals(false, useCase().first())
 

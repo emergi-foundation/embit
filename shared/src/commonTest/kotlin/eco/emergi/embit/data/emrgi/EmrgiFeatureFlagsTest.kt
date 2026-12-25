@@ -37,8 +37,9 @@ class EmrgiFeatureFlagsTest {
             requestCount += 1
             respond(content = """{"flags":{"embit_vpp_v1":true}}""", status = HttpStatusCode.OK, headers = jsonHeaders)
         }
-        val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), FakeTokenStore(), DefaultSignedOutSignal())
-        val flags = EmrgiFeatureFlags(apiClient, clock = FakeClock(Instant.fromEpochMilliseconds(0)))
+        val tokenStore = FakeTokenStore()
+        val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
+        val flags = EmrgiFeatureFlags(apiClient, tokenStore, clock = FakeClock(Instant.fromEpochMilliseconds(0)))
 
         assertTrue(flags.isEnabled("embit_vpp_v1"))
         assertTrue(flags.isEnabled("embit_vpp_v1"))
@@ -53,9 +54,10 @@ class EmrgiFeatureFlagsTest {
             requestCount += 1
             respond(content = """{"flags":{"embit_vpp_v1":true}}""", status = HttpStatusCode.OK, headers = jsonHeaders)
         }
-        val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), FakeTokenStore(), DefaultSignedOutSignal())
+        val tokenStore = FakeTokenStore()
+        val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
         val clock = FakeClock(Instant.fromEpochMilliseconds(0))
-        val flags = EmrgiFeatureFlags(apiClient, clock = clock, ttl = 15.minutes)
+        val flags = EmrgiFeatureFlags(apiClient, tokenStore, clock = clock, ttl = 15.minutes)
 
         assertTrue(flags.isEnabled("embit_vpp_v1"))
         clock.instant = clock.instant.plus(16.minutes)
@@ -67,8 +69,9 @@ class EmrgiFeatureFlagsTest {
     @Test
     fun `a slug never seen in a successful fetch defaults to false`() = runTest(UnconfinedTestDispatcher()) {
         val engine = MockEngine { respond(content = """{"flags":{}}""", status = HttpStatusCode.OK, headers = jsonHeaders) }
-        val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), FakeTokenStore(), DefaultSignedOutSignal())
-        val flags = EmrgiFeatureFlags(apiClient)
+        val tokenStore = FakeTokenStore()
+        val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
+        val flags = EmrgiFeatureFlags(apiClient, tokenStore)
 
         assertFalse(flags.isEnabled("embit_vpp_v1"))
     }
@@ -76,8 +79,9 @@ class EmrgiFeatureFlagsTest {
     @Test
     fun `a server error defaults isEnabled to false`() = runTest(UnconfinedTestDispatcher()) {
         val engine = MockEngine { respond(content = "", status = HttpStatusCode.InternalServerError) }
-        val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), FakeTokenStore(), DefaultSignedOutSignal())
-        val flags = EmrgiFeatureFlags(apiClient)
+        val tokenStore = FakeTokenStore()
+        val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
+        val flags = EmrgiFeatureFlags(apiClient, tokenStore)
 
         assertFalse(flags.isEnabled("embit_vpp_v1"))
     }
@@ -86,8 +90,9 @@ class EmrgiFeatureFlagsTest {
     fun `local-only mode (no bearer, backend rejects with 401) defaults isEnabled to false`() =
         runTest(UnconfinedTestDispatcher()) {
             val engine = MockEngine { respond(content = "", status = HttpStatusCode.Unauthorized) }
-            val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), FakeTokenStore(), DefaultSignedOutSignal())
-            val flags = EmrgiFeatureFlags(apiClient)
+            val tokenStore = FakeTokenStore()
+            val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
+            val flags = EmrgiFeatureFlags(apiClient, tokenStore)
 
             assertFalse(flags.isEnabled("embit_vpp_v1"))
         }
@@ -104,12 +109,43 @@ class EmrgiFeatureFlagsTest {
                     respond(content = """{"flags":{"embit_vpp_v1":true}}""", status = HttpStatusCode.OK, headers = jsonHeaders)
                 }
             }
-            val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), FakeTokenStore(), DefaultSignedOutSignal())
-            val flags = EmrgiFeatureFlags(apiClient)
+            val tokenStore = FakeTokenStore()
+            val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
+            val flags = EmrgiFeatureFlags(apiClient, tokenStore)
 
             assertFalse(flags.isEnabled("embit_vpp_v1"))
             assertTrue(flags.isEnabled("embit_vpp_v1"))
 
             assertEquals(2, requestCount)
+        }
+
+    @Test
+    fun `a bearer change invalidates the cache - the next user's flags are fetched, not the previous user's`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var requestCount = 0
+            val engine = MockEngine { request ->
+                requestCount += 1
+                val body = if (request.headers["Authorization"] == "Bearer user-b-token") {
+                    """{"flags":{"embit_vpp_v1":true}}"""
+                } else {
+                    """{"flags":{"embit_vpp_v1":false}}"""
+                }
+                respond(content = body, status = HttpStatusCode.OK, headers = jsonHeaders)
+            }
+            val tokenStore = FakeTokenStore(initialToken = "user-a-token")
+            val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
+            val flags = EmrgiFeatureFlags(apiClient, tokenStore, ttl = 15.minutes)
+
+            assertFalse(flags.isEnabled("embit_vpp_v1"), "user A caches embit_vpp_v1=false")
+            assertEquals(1, requestCount)
+
+            tokenStore.clear()
+            tokenStore.saveToken("user-b-token")
+
+            assertTrue(
+                flags.isEnabled("embit_vpp_v1"),
+                "user B signs in within the TTL: B's flags must be fetched, not A's served"
+            )
+            assertEquals(2, requestCount, "the bearer change must trigger a fresh fetch despite being within the TTL")
         }
 }

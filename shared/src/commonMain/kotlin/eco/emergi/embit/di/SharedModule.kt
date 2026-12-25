@@ -77,7 +77,7 @@ val sharedModule = module {
     }
 
     single {
-        EmrgiFeatureFlags(apiClient = get())
+        EmrgiFeatureFlags(apiClient = get(), tokenStore = get())
     }
 
     single {
@@ -136,6 +136,13 @@ val sharedModule = module {
     factory {
         ObserveAuthStateUseCase(
             authRepository = get()
+        )
+    }
+
+    factory {
+        ObserveCrashReportingConsentUseCase(
+            observeAuthStateUseCase = get(),
+            analyticsRepository = get()
         )
     }
 

@@ -41,12 +41,15 @@ data class AnalyticsConsent(
 
     companion object {
         /**
-         * Default consent with all optional features disabled (privacy-first).
+         * Default consent used before the user has made an explicit choice (e.g. signed out,
+         * or signed in with no consent document yet). Crash reporting defaults to denied so
+         * this "no stored consent" state is never mistaken for a grant - Sentry must not
+         * initialize until the user explicitly opts in via [AnalyticsConsentScreen].
          */
         fun default(): AnalyticsConsent {
             return AnalyticsConsent(
                 analyticsEnabled = true, // Essential for app improvement
-                crashlyticsEnabled = true, // Essential for bug fixes
+                crashlyticsEnabled = false, // No stored consent means denied, not granted
                 anonymousDataSharingEnabled = false, // Opt-in required
                 personalizedRecommendationsEnabled = true
             )

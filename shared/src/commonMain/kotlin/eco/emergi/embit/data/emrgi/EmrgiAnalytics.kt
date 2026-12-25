@@ -30,7 +30,11 @@ private data class EventsAck(val accepted: Int? = null)
  * consent and the stored bearer, and it re-checks both at send time rather than at [track]
  * time, so an event queued while allowed is dropped - not sent - if consent is revoked or the
  * bearer is cleared before the next flush. Call [flush] on app background, sign-out and a
- * periodic tick so partial (sub-[MAX_BATCH_SIZE]) batches still make it out.
+ * periodic tick so partial (sub-[MAX_BATCH_SIZE]) batches still make it out. Consent and the
+ * bearer are re-checked before every batch (not just once for the whole flush), and a batch
+ * that comes back [EmrgiApiError.Unauthorized] stops the flush instead of sending the
+ * remaining batches on what is now a signed-out session; either way the events in any batch
+ * that never went out are dropped, not requeued.
  */
 class EmrgiAnalytics(
     private val apiClient: EmrgiApiClient,
@@ -53,13 +57,14 @@ class EmrgiAnalytics(
             queue.toList().also { queue.clear() }
         }
 
-        // Local-only mode: no emrgi bearer, so this (and anything else recorded before the
-        // user signs in) is dropped, never sent.
-        if (tokenStore.getToken() == null) return
-        if (!analyticsRepository.getAnalyticsConsent().first().analyticsEnabled) return
+        for (batch in pending.chunked(MAX_BATCH_SIZE)) {
+            // Local-only mode: no emrgi bearer, so this (and anything else recorded before
+            // the user signs in) is dropped, never sent.
+            if (tokenStore.getToken() == null) return
+            if (!analyticsRepository.getAnalyticsConsent().first().analyticsEnabled) return
 
-        pending.chunked(MAX_BATCH_SIZE).forEach { batch ->
-            apiClient.post<EventsAck>("/api/v1/events", body = EventsRequest(batch))
+            val result = apiClient.post<EventsAck, EventsRequest>("/api/v1/events", body = EventsRequest(batch))
+            if (result is EmrgiResult.Failure && result.error == EmrgiApiError.Unauthorized) return
         }
     }
 

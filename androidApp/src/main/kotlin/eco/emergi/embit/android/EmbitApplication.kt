@@ -10,8 +10,8 @@ import eco.emergi.embit.android.services.PredictiveChargingWorker
 import eco.emergi.embit.data.emrgi.EmrgiAnalytics
 import eco.emergi.embit.di.platformModule
 import eco.emergi.embit.di.sharedModule
-import eco.emergi.embit.domain.repositories.IAnalyticsRepository
 import eco.emergi.embit.domain.repositories.ICrashReporter
+import eco.emergi.embit.domain.usecases.analytics.ObserveCrashReportingConsentUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -109,15 +109,16 @@ class EmbitApplication : Application() {
     }
 
     /**
-     * Observes [IAnalyticsRepository.getAnalyticsConsent] and starts/stops Sentry
-     * ([ICrashReporter.updateConsent]) as [eco.emergi.embit.domain.models.AnalyticsConsent.crashlyticsEnabled]
-     * changes, instead of initializing it unconditionally at app start.
+     * Observes [ObserveCrashReportingConsentUseCase] and starts/stops Sentry
+     * ([ICrashReporter.updateConsent]) as crash-reporting consent changes. That use case
+     * re-subscribes to the consent source on every auth change, so a sign-in that happens
+     * after this collector starts is observed too, not just whatever was true at app start.
      */
     private fun observeCrashReportingConsent() {
         applicationScope.launch {
-            val analyticsRepository = GlobalContext.get().get<IAnalyticsRepository>()
-            analyticsRepository.getAnalyticsConsent().collectLatest { consent ->
-                crashReporter.updateConsent(consent.crashlyticsEnabled)
+            val observeCrashReportingConsentUseCase = GlobalContext.get().get<ObserveCrashReportingConsentUseCase>()
+            observeCrashReportingConsentUseCase().collectLatest { granted ->
+                crashReporter.updateConsent(granted)
                 crashReporter.setTag("app_version", BuildConfig.VERSION_NAME)
                 crashReporter.setTag("environment", BuildConfig.ENVIRONMENT)
             }

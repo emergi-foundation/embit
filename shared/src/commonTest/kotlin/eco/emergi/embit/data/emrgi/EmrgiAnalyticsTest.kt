@@ -134,4 +134,41 @@ class EmrgiAnalyticsTest {
 
             assertTrue(batchSizes.isEmpty())
         }
+
+    @Test
+    fun `flush rechecks consent before every batch - revoking after the first stops the second`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val repo = FakeAnalyticsRepository(initialConsent = AnalyticsConsent.fullConsent())
+            var requestCount = 0
+            val engine = MockEngine {
+                requestCount += 1
+                if (requestCount == 1) repo.setConsent(AnalyticsConsent.minimalConsent())
+                respond(content = """{"accepted":1}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+            }
+            val tokenStore = FakeTokenStore(initialToken = "abc123")
+            val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
+            val analytics = EmrgiAnalytics(apiClient, repo, tokenStore)
+
+            repeat(51) { analytics.track("embit_app_open") }
+            analytics.flush()
+
+            assertEquals(1, requestCount, "the second (1-event) batch must be dropped once consent is revoked")
+        }
+
+    @Test
+    fun `flush stops sending further batches once one comes back 401`() = runTest(UnconfinedTestDispatcher()) {
+        var requestCount = 0
+        val engine = MockEngine {
+            requestCount += 1
+            respond(content = "", status = HttpStatusCode.Unauthorized)
+        }
+        val tokenStore = FakeTokenStore(initialToken = "abc123")
+        val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
+        val analytics = EmrgiAnalytics(apiClient, FakeAnalyticsRepository(initialConsent = AnalyticsConsent.fullConsent()), tokenStore)
+
+        repeat(51) { analytics.track("embit_app_open") }
+        analytics.flush()
+
+        assertEquals(1, requestCount, "a 401 on the first batch must stop the flush instead of sending the second")
+    }
 }

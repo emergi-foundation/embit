@@ -1,5 +1,6 @@
 package eco.emergi.embit.data.emrgi
 
+import eco.emergi.embit.platform.TokenStore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
@@ -16,16 +17,21 @@ private data class FlagsResponse(val flags: Map<String, Boolean> = emptyMap())
  * [isEnabled] calls within that window cost a single request. A failed fetch (network error,
  * local-only mode with no bearer, server error) leaves any existing cache untouched and never
  * marks it fresh, so [isEnabled] defaults to false for a slug that has never been successfully
- * fetched, and a later call retries instead of being stuck on a failure for the full [ttl].
+ * fetched, and a later call retries instead of being stuck on a failure for the full [ttl]. The
+ * cache is keyed to [TokenStore]'s current bearer: a bearer change (sign-out, or a different
+ * user signing in within the same [ttl] window) drops the cache for whoever held it before,
+ * rather than serving one user's flags to the next.
  */
 class EmrgiFeatureFlags(
     private val apiClient: EmrgiApiClient,
+    private val tokenStore: TokenStore,
     private val clock: Clock = Clock.System,
     private val ttl: Duration = 15.minutes
 ) {
     private val mutex = Mutex()
     private var cachedFlags: Map<String, Boolean> = emptyMap()
     private var cachedAt: Instant? = null
+    private var cachedForToken: String? = null
 
     suspend fun isEnabled(slug: String): Boolean {
         refreshIfStale()
@@ -33,6 +39,13 @@ class EmrgiFeatureFlags(
     }
 
     private suspend fun refreshIfStale() = mutex.withLock {
+        val currentToken = tokenStore.getToken()
+        if (currentToken != cachedForToken) {
+            cachedFlags = emptyMap()
+            cachedAt = null
+            cachedForToken = currentToken
+        }
+
         val now = clock.now()
         val isStale = cachedAt == null || (now - cachedAt!!) >= ttl
         if (!isStale) return@withLock
