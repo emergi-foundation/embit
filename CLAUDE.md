@@ -313,11 +313,13 @@ documents from that rewrite.
 
 ## Database Schema
 
-Schema v1 (current). `shared/src/commonMain/sqldelight/eco/emergi/embit/data/local/BatteryReading.sq`
-has no versioned migration files yet (`verifyMigrations` is not configured) — this is the only
-schema that has ever shipped. **Schema v2** (`EMBIT-A3`: a migration baseline plus `clientUuid` and
-a `SyncState` column for the emrgi sync protocol) has not landed on this branch; update this
-section when it does.
+SQLDelight tracks the schema with a numbered baseline snapshot per version under
+`shared/src/commonMain/sqldelight/databases/` (currently `1.db`, the v1 snapshot) plus one
+`<version>.sqm` migration file per version bump (currently `1.sqm`, v1 → v2). `BatteryReading.sq`
+and `SyncState.sq` always reflect the **current** (v2) schema; `verifySqlDelightMigration` checks
+that `1.db` + `1.sqm` reproduce it.
+
+### Schema v2 (current)
 
 ### BatteryReading Table
 
@@ -325,35 +327,48 @@ section when it does.
 CREATE TABLE IF NOT EXISTS BatteryReading (
     id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
     timestamp INTEGER NOT NULL,                    -- Epoch milliseconds
-    voltageMillivolts INTEGER NOT NULL,            -- mV
-    amperageMicroamps INTEGER NOT NULL,            -- μA
-    temperatureCelsius REAL,                       -- °C (nullable)
-    batteryPercentage INTEGER NOT NULL,             -- 0-100
-    batteryState TEXT NOT NULL,                     -- Charging/Discharging/Full/NotCharging/Unknown
-    chargingType TEXT,                              -- nullable; charger type when charging
-    syncedAt INTEGER                                -- nullable epoch millis; null = not yet synced
+    voltageMillivolts INTEGER NOT NULL,           -- mV
+    amperageMicroamps INTEGER NOT NULL,           -- μA
+    temperatureCelsius REAL,                      -- °C (nullable)
+    batteryPercentage INTEGER NOT NULL,           -- 0-100
+    batteryState TEXT NOT NULL,                   -- Charging/Discharging/etc.
+    chargingType TEXT,                            -- AC/USB/WIRELESS/UNKNOWN (nullable)
+    syncedAt INTEGER,                             -- epoch ms once uploaded, else NULL
+    clientUuid TEXT                               -- stable client-generated sync id (v2)
 );
 
--- Indexes for performance
 CREATE INDEX IF NOT EXISTS idx_battery_reading_timestamp ON BatteryReading(timestamp);
 CREATE INDEX IF NOT EXISTS idx_battery_reading_state ON BatteryReading(batteryState);
 CREATE INDEX IF NOT EXISTS idx_battery_reading_synced ON BatteryReading(syncedAt);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_battery_reading_client_uuid ON BatteryReading(clientUuid);
 ```
 
-Note: `isCharging` is not a column — charging state is derived from `batteryState` (queries match
-it with `batteryState LIKE 'Charging%'`, see `getChargeCount`).
+`clientUuid` (v2) identifies a reading to the emrgi backend independently of the local
+autoincrement `id`, so it survives re-sync/restore across devices. `insertReading` always sets it
+(`BatteryReading.clientUuid` is generated client-side, see
+`shared/src/commonMain/kotlin/eco/emergi/embit/domain/models/ClientUuid.kt`); the v1 → v2
+migration (`1.sqm`) backfills existing rows with a generated UUID before adding the unique index.
+`markReadingsAsSynced` takes a list of `clientUuid`s (not row ids) and `getUnsyncedReadings`
+returns rows (with their `clientUuid`) where `syncedAt IS NULL`.
+
+### SyncState Table (v2)
+
+```sql
+CREATE TABLE IF NOT EXISTS SyncState (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT
+);
+```
+
+A small key/value store for sync bookkeeping, e.g. `device_id`, `last_upload_at`,
+`restore_cursor`. Queries: `getSyncState(key)`, `setSyncState(key, value)`, `getAllSyncState()`.
 
 ### Key Queries
 
-**Insert**: `insertReading(...)`
-**Latest**: `getLatestReading()`
-**Range (limited / unlimited)**: `getReadingsInRange(startTime, endTime, limit)` / `getAllReadingsInRange(startTime, endTime)`
-**Counts**: `getReadingCount()` / `getReadingCountInRange(startTime, endTime)`
-**Delete**: `deleteReadingsOlderThan(before)` / `deleteAllReadings()`
-**Statistics**: `getStatistics(startTime, endTime)` — count/avg/max/min voltage, amperage, temperature, percentage
-**Charge count**: `getChargeCount(startTime, endTime)` — readings where `batteryState LIKE 'Charging%'`
-**Charting**: `getReadingsByInterval(startTime, endTime, intervalSeconds)` / `getAveragePowerByInterval(...)` / `getStateDurations(startTime, endTime, sampleInterval)`
-**Sync**: `getUnsyncedReadings(limit)` / `getUnsyncedReadingsCount()` / `markReadingsAsSynced(syncTimestamp, readingIds)`
+**Get by time range**: `getReadingsInRange(startTime, endTime, limit)` / `getAllReadingsInRange(startTime, endTime)`
+**Get recent**: `getLatestReading()`
+**Statistics**: `getStatistics(startTime, endTime)`
+**Unsynced**: `getUnsyncedReadings(limit)`, `getUnsyncedReadingsCount()`, `markReadingsAsSynced(clientUuids, syncTimestamp)`
 
 ## Development Guidelines
 

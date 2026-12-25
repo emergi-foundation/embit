@@ -44,7 +44,8 @@ class BatteryRepositoryImpl(
                 batteryPercentage = reading.batteryPercentage.toLong(),
                 batteryState = serializeBatteryState(reading.batteryState),
                 chargingType = serializeChargingType(reading.batteryState),
-                syncedAt = null  // Not synced when first inserted
+                syncedAt = null,  // Not synced when first inserted
+                clientUuid = reading.clientUuid
             )
 
             val lastInsertId = queries.getLatestReading().executeAsOneOrNull()?.id ?: 0L
@@ -66,7 +67,8 @@ class BatteryRepositoryImpl(
                         batteryPercentage = reading.batteryPercentage.toLong(),
                         batteryState = serializeBatteryState(reading.batteryState),
                         chargingType = serializeChargingType(reading.batteryState),
-                        syncedAt = null  // Not synced when first inserted
+                        syncedAt = null,  // Not synced when first inserted
+                        clientUuid = reading.clientUuid
                     )
                 }
             }
@@ -352,10 +354,10 @@ class BatteryRepositoryImpl(
         }
     }
 
-    override suspend fun markReadingsAsSynced(readingIds: List<Long>, syncTimestamp: Long): Result<Unit> = withContext(Dispatchers.Default) {
+    override suspend fun markReadingsAsSynced(clientUuids: List<String>, syncTimestamp: Long): Result<Unit> = withContext(Dispatchers.Default) {
         try {
             queries.markReadingsAsSynced(
-                readingIds = readingIds,
+                clientUuids = clientUuids,
                 syncTimestamp = syncTimestamp
             )
             Result.success(Unit)

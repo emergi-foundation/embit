@@ -114,9 +114,9 @@ interface IBatteryRepository {
     suspend fun getUnsyncedReadingsCount(): Result<Long>
 
     /**
-     * Mark readings as synced to Firestore
-     * @param readingIds List of reading IDs to mark as synced
+     * Mark readings as synced to the backend
+     * @param clientUuids List of reading client UUIDs to mark as synced
      * @param syncTimestamp Timestamp when the sync occurred
      */
-    suspend fun markReadingsAsSynced(readingIds: List<Long>, syncTimestamp: Long): Result<Unit>
+    suspend fun markReadingsAsSynced(clientUuids: List<String>, syncTimestamp: Long): Result<Unit>
 }

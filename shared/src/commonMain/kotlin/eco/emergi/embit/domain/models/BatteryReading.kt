@@ -13,6 +13,8 @@ import kotlinx.serialization.Serializable
  * @property temperatureCelsius Battery temperature in Celsius (if available)
  * @property batteryPercentage Battery percentage (0-100)
  * @property batteryState Current charging state
+ * @property clientUuid Stable client-generated id used to identify this reading to the
+ *   backend across devices/uploads, independent of the local autoincrement [id]
  */
 @Serializable
 data class BatteryReading(
@@ -22,7 +24,8 @@ data class BatteryReading(
     val amperageMicroamps: Long,
     val temperatureCelsius: Float? = null,
     val batteryPercentage: Int,
-    val batteryState: BatteryState
+    val batteryState: BatteryState,
+    val clientUuid: String = generateClientUuid()
 ) {
     /**
      * Calculate instantaneous power consumption in milliwatts (mW).
