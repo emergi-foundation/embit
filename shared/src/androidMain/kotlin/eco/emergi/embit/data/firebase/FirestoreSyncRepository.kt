@@ -44,7 +44,7 @@ class FirestoreSyncRepository(
 
             val batch = firestore.batch()
             val syncTimestamp = System.currentTimeMillis()
-            val syncedIds = mutableListOf<Long>()
+            val syncedIds = mutableListOf<String>()
 
             readings.forEach { reading ->
                 val docRef = firestore
@@ -55,6 +55,7 @@ class FirestoreSyncRepository(
 
                 val data = hashMapOf(
                     "id" to reading.id,
+                    "clientUuid" to reading.clientUuid,
                     "userId" to reading.userId,
                     "timestamp" to reading.timestamp,
                     "voltageMillivolts" to reading.voltageMillivolts,
@@ -67,7 +68,7 @@ class FirestoreSyncRepository(
                 )
 
                 batch.set(docRef, data)
-                syncedIds.add(reading.id)
+                syncedIds.add(reading.clientUuid)
             }
 
             batch.commit().await()
@@ -127,6 +128,7 @@ class FirestoreSyncRepository(
                 try {
                     SyncableBatteryReading(
                         id = doc.getLong("id") ?: 0,
+                        clientUuid = doc.getString("clientUuid") ?: generateClientUuid(),
                         userId = doc.getString("userId") ?: userId,
                         timestamp = doc.getLong("timestamp") ?: 0,
                         voltageMillivolts = doc.getLong("voltageMillivolts")?.toInt() ?: 0,
@@ -305,9 +307,9 @@ class FirestoreSyncRepository(
         }
     }
 
-    override suspend fun markReadingsAsSynced(readingIds: List<Long>, syncTimestamp: Long): Result<Unit> {
+    override suspend fun markReadingsAsSynced(clientUuids: List<String>, syncTimestamp: Long): Result<Unit> {
         return try {
-            batteryRepository.markReadingsAsSynced(readingIds, syncTimestamp)
+            batteryRepository.markReadingsAsSynced(clientUuids, syncTimestamp)
         } catch (e: Exception) {
             Result.failure(Exception("Failed to mark readings as synced: ${e.message}"))
         }

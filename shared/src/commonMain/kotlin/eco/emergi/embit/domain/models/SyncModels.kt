@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class SyncableBatteryReading(
     val id: Long,
+    val clientUuid: String,
     val userId: String,
     val timestamp: Long, // Unix timestamp in milliseconds
     val voltageMillivolts: Int,
@@ -30,6 +31,7 @@ data class SyncableBatteryReading(
         ): SyncableBatteryReading {
             return SyncableBatteryReading(
                 id = reading.id,
+                clientUuid = reading.clientUuid,
                 userId = userId,
                 timestamp = reading.timestamp.toEpochMilliseconds(),
                 voltageMillivolts = reading.voltageMillivolts,

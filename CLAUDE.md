@@ -321,33 +321,62 @@ appStateManager = AppStateManager(
 
 ## Database Schema
 
+SQLDelight tracks the schema with a numbered baseline snapshot per version under
+`shared/src/commonMain/sqldelight/databases/` (currently `1.db`, the v1 snapshot) plus one
+`<version>.sqm` migration file per version bump (currently `1.sqm`, v1 → v2). `BatteryReading.sq`
+and `SyncState.sq` always reflect the **current** (v2) schema; `verifySqlDelightMigration` checks
+that `1.db` + `1.sqm` reproduce it.
+
+### Schema v2 (current)
+
 ### BatteryReading Table
 
 ```sql
 CREATE TABLE IF NOT EXISTS BatteryReading (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
     timestamp INTEGER NOT NULL,                    -- Epoch milliseconds
     voltageMillivolts INTEGER NOT NULL,           -- mV
     amperageMicroamps INTEGER NOT NULL,           -- μA
     temperatureCelsius REAL,                      -- °C (nullable)
     batteryPercentage INTEGER NOT NULL,           -- 0-100
     batteryState TEXT NOT NULL,                   -- Charging/Discharging/etc.
-    isCharging INTEGER NOT NULL DEFAULT 0         -- Boolean (0/1)
+    chargingType TEXT,                            -- AC/USB/WIRELESS/UNKNOWN (nullable)
+    syncedAt INTEGER,                             -- epoch ms once uploaded, else NULL
+    clientUuid TEXT                               -- stable client-generated sync id (v2)
 );
 
--- Indexes for performance
-CREATE INDEX IF NOT EXISTS idx_timestamp ON BatteryReading(timestamp);
-CREATE INDEX IF NOT EXISTS idx_charging_timestamp ON BatteryReading(isCharging, timestamp);
-CREATE INDEX IF NOT EXISTS idx_state_timestamp ON BatteryReading(batteryState, timestamp);
+CREATE INDEX IF NOT EXISTS idx_battery_reading_timestamp ON BatteryReading(timestamp);
+CREATE INDEX IF NOT EXISTS idx_battery_reading_state ON BatteryReading(batteryState);
+CREATE INDEX IF NOT EXISTS idx_battery_reading_synced ON BatteryReading(syncedAt);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_battery_reading_client_uuid ON BatteryReading(clientUuid);
 ```
+
+`clientUuid` (v2) identifies a reading to the emrgi backend independently of the local
+autoincrement `id`, so it survives re-sync/restore across devices. `insertReading` always sets it
+(`BatteryReading.clientUuid` is generated client-side, see
+`shared/src/commonMain/kotlin/eco/emergi/embit/domain/models/ClientUuid.kt`); the v1 → v2
+migration (`1.sqm`) backfills existing rows with a generated UUID before adding the unique index.
+`markReadingsAsSynced` takes a list of `clientUuid`s (not row ids) and `getUnsyncedReadings`
+returns rows (with their `clientUuid`) where `syncedAt IS NULL`.
+
+### SyncState Table (v2)
+
+```sql
+CREATE TABLE IF NOT EXISTS SyncState (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT
+);
+```
+
+A small key/value store for sync bookkeeping, e.g. `device_id`, `last_upload_at`,
+`restore_cursor`. Queries: `getSyncState(key)`, `setSyncState(key, value)`, `getAllSyncState()`.
 
 ### Key Queries
 
-**Get by time range**: `getBatteryReadingsByTimeRange(startTime, endTime)`
-**Get recent**: `getRecentBatteryReadings(limit)`
-**Statistics**: `calculateAverages(startTime, endTime)`
-**Peak power**: `getPeakPowerDrawReading(startTime, endTime)`
-**Temperature stats**: `getTemperatureStats(startTime, endTime)`
+**Get by time range**: `getReadingsInRange(startTime, endTime, limit)` / `getAllReadingsInRange(startTime, endTime)`
+**Get recent**: `getLatestReading()`
+**Statistics**: `getStatistics(startTime, endTime)`
+**Unsynced**: `getUnsyncedReadings(limit)`, `getUnsyncedReadingsCount()`, `markReadingsAsSynced(clientUuids, syncTimestamp)`
 
 ## Development Guidelines
 

@@ -61,9 +61,9 @@ class SyncBatteryDataUseCase(
 
             // If sync was successful, mark readings as synced
             if (syncResult is SyncResult.Success) {
-                val readingIds = readings.map { it.id }
+                val clientUuids = readings.map { it.clientUuid }
                 batteryRepository.markReadingsAsSynced(
-                    readingIds = readingIds,
+                    clientUuids = clientUuids,
                     syncTimestamp = syncResult.timestamp
                 )
             }

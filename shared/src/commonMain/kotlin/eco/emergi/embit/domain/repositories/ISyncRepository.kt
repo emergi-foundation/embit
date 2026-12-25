@@ -94,11 +94,11 @@ interface ISyncRepository {
     /**
      * Mark readings as synced in the local database
      *
-     * @param readingIds List of reading IDs that were successfully synced
+     * @param clientUuids List of reading client UUIDs that were successfully synced
      * @param syncTimestamp Timestamp when sync occurred
      * @return Result indicating success or failure
      */
-    suspend fun markReadingsAsSynced(readingIds: List<Long>, syncTimestamp: Long): Result<Unit>
+    suspend fun markReadingsAsSynced(clientUuids: List<String>, syncTimestamp: Long): Result<Unit>
 
     /**
      * Check if the repository is properly initialized and authenticated

@@ -31,7 +31,10 @@ build/
 .kotlin/
 
 # Ralph loop state (claude-orchestration@embit) — never commit
-data/
+# Anchored to the repo root: an unanchored "data/" also matched the
+# eco.emergi.embit.data Kotlin package (e.g. shared/src/*/kotlin/.../data/),
+# silently blocking new source files there from being tracked.
+/data/
 .venv/
 __pycache__/
 *.pyc
