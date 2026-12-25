@@ -1,8 +1,10 @@
 package eco.emergi.embit.presentation
 
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
 import eco.emergi.embit.data.emrgi.EmrgiApiClient
 import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.domain.models.*
+import eco.emergi.embit.domain.repositories.FakeAnalyticsRepository
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import eco.emergi.embit.domain.usecases.auth.*
@@ -122,6 +124,11 @@ class AuthViewModelTest {
             deviceIdentity = deviceIdentity,
             signedOutSignal = signedOutSignal,
             userPreferencesRepository = fakeUserPreferencesRepository,
+            emrgiAnalytics = EmrgiAnalytics(
+                apiClient = apiClient,
+                analyticsRepository = FakeAnalyticsRepository(),
+                tokenStore = tokenStore
+            ),
             viewModelScope = viewModelScope
         )
         return viewModel to apiClient

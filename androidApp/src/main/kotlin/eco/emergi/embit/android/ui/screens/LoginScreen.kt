@@ -27,7 +27,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import eco.emergi.embit.android.R
-import eco.emergi.embit.android.analytics.AnalyticsManager
 import eco.emergi.embit.android.ui.components.GoogleSignInButton
 import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.data.firebase.FirebaseAuthRepository
@@ -56,7 +55,6 @@ private tailrec fun android.content.Context.findActivity(): Activity? = when (th
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LoginScreen(
-    analyticsManager: AnalyticsManager,
     onLoginSuccess: (isNewUser: Boolean) -> Unit,
     onContinueLocalOnly: () -> Unit
 ) {
@@ -79,6 +77,7 @@ fun LoginScreen(
     val deviceIdentity: DeviceIdentity = koinInject()
     val signedOutSignal: SignedOutSignal = koinInject()
     val userPreferencesRepository: eco.emergi.embit.domain.repositories.IUserPreferencesRepository = koinInject()
+    val emrgiAnalytics: eco.emergi.embit.data.emrgi.EmrgiAnalytics = koinInject()
 
     // Create ViewModel
     val viewModel = remember(scope) {
@@ -95,6 +94,7 @@ fun LoginScreen(
             deviceIdentity = deviceIdentity,
             signedOutSignal = signedOutSignal,
             userPreferencesRepository = userPreferencesRepository,
+            emrgiAnalytics = emrgiAnalytics,
             viewModelScope = scope
         )
     }
@@ -111,11 +111,6 @@ fun LoginScreen(
     val uiState by viewModel.uiState.collectAsState()
     val authState by viewModel.authState.collectAsState()
     val isNewUser by viewModel.isNewUser.collectAsState()
-    val currentUser by viewModel.currentUser.collectAsState()
-    // Which provider is actually in use, owned by the ViewModel (set as soon as the
-    // corresponding flow starts) so a phone auto-verification - which completes sign-in
-    // without this screen ever calling confirmCode() - is still attributed correctly.
-    val authMethodUsed by viewModel.authMethodUsed.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -148,19 +143,14 @@ fun LoginScreen(
     LaunchedEffect(authState) {
         when (val state = authState) {
             AuthState.SignedIn -> {
-                analyticsManager.logLogin(authMethodUsed ?: "unknown")
-                currentUser?.let { analyticsManager.setUserId(it.uid) }
                 onLoginSuccess(isNewUser)
             }
             is AuthState.NotAMember -> {
                 // Handled inline below (join screen); user stays local-only until they act.
             }
             is AuthState.Error -> {
-                analyticsManager.logError(
-                    errorType = "login_failed",
-                    errorMessage = state.message,
-                    errorContext = "LoginScreen"
-                )
+                // Handled by the UI state's Error branch below (snackbar), so no separate
+                // handling is needed here.
             }
             else -> {}
         }

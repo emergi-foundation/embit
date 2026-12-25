@@ -12,9 +12,11 @@ import eco.emergi.embit.data.firebase.FirebaseUserPreferencesRepository
 import eco.emergi.embit.data.firebase.FirestoreSyncRepository
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.repositories.VppRepositoryImpl
+import eco.emergi.embit.data.sentry.SentryCrashReporter
 import eco.emergi.embit.domain.repositories.BatteryMonitorServiceFactory
 import eco.emergi.embit.domain.repositories.IAnalyticsRepository
 import eco.emergi.embit.domain.repositories.IAuthRepository
+import eco.emergi.embit.domain.repositories.ICrashReporter
 import eco.emergi.embit.domain.repositories.IFeedbackRepository
 import eco.emergi.embit.domain.repositories.IGridDataRepository
 import eco.emergi.embit.domain.repositories.ISyncRepository
@@ -60,6 +62,12 @@ actual fun platformModule(): Module = module {
 
     single<HttpClientEngine> {
         OkHttp.create()
+    }
+
+    // Crash reporting (Sentry, replaces CrashlyticsManager); DSN comes from androidApp's
+    // BuildConfig via the sentryConfigModule Koin module (mirrors apiConfigModule).
+    single<ICrashReporter> {
+        SentryCrashReporter(context = get(), config = get())
     }
 
     // Auth Repository (Firebase)

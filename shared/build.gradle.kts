@@ -79,6 +79,9 @@ kotlin {
                 // WorkManager for VPP
                 implementation(libs.androidx.work.runtime)
 
+                // Sentry (crash reporting façade - see SentryCrashReporter)
+                implementation(libs.sentry.android)
+
                 // Firebase - using explicit versions since KMP doesn't support platform() in sourceSets
                 // Versions match Firebase BOM 33.5.1 used in androidApp
                 implementation("com.google.firebase:firebase-auth:23.1.0")

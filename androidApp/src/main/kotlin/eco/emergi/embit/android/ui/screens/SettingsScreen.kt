@@ -20,8 +20,6 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import eco.emergi.embit.android.R
-import eco.emergi.embit.android.analytics.AnalyticsManager
-import eco.emergi.embit.android.analytics.RemoteConfigManager
 import eco.emergi.embit.android.services.BatteryWorkScheduler
 import eco.emergi.embit.android.services.DataSyncScheduler
 import eco.emergi.embit.android.services.GridMonitorScheduler
@@ -61,9 +59,7 @@ import java.util.*
 fun SettingsScreen(
     onNavigateToLogin: () -> Unit = {},
     onNavigateToProfile: () -> Unit = {},
-    onNavigateToPrivacySettings: () -> Unit = {},
-    analyticsManager: AnalyticsManager? = null,
-    remoteConfigManager: RemoteConfigManager? = null
+    onNavigateToPrivacySettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -115,6 +111,7 @@ fun SettingsScreen(
     val deviceIdentity: DeviceIdentity = koinInject()
     val signedOutSignal: SignedOutSignal = koinInject()
     val userPreferencesRepository: eco.emergi.embit.domain.repositories.IUserPreferencesRepository = koinInject()
+    val emrgiAnalytics: eco.emergi.embit.data.emrgi.EmrgiAnalytics = koinInject()
 
     val authViewModel = remember {
         AuthViewModel(
@@ -130,6 +127,7 @@ fun SettingsScreen(
             deviceIdentity = deviceIdentity,
             signedOutSignal = signedOutSignal,
             userPreferencesRepository = userPreferencesRepository,
+            emrgiAnalytics = emrgiAnalytics,
             viewModelScope = scope
         )
     }
@@ -190,46 +188,17 @@ fun SettingsScreen(
     LaunchedEffect(uiState) {
         when (val state = uiState) {
             is SettingsUiState.ExportSuccess -> {
-                // Log successful export
-                analyticsManager?.logDataExported(
-                    format = "json",
-                    recordCount = state.jsonData.split("\n").size
-                )
                 shareExportedData(context, state.jsonData)
                 viewModel.resetState()
             }
             is SettingsUiState.ImportSuccess -> {
-                // Log successful import
-                analyticsManager?.logDataImported(
-                    format = "json",
-                    recordCount = state.recordCount,
-                    success = true
-                )
                 viewModel.resetState()
             }
             is SettingsUiState.CleanupSuccess -> {
-                // Log successful cleanup
-                analyticsManager?.logDataCleanup(
-                    deletedCount = state.deletedCount,
-                    timePeriod = "90_days"
-                )
                 viewModel.resetState()
             }
             is SettingsUiState.ClearAllSuccess -> {
-                // Log successful clear all
-                analyticsManager?.logDataCleanup(
-                    deletedCount = 0, // Unknown count for clear all
-                    timePeriod = "all"
-                )
                 viewModel.resetState()
-            }
-            is SettingsUiState.Error -> {
-                // Log error
-                analyticsManager?.logError(
-                    errorType = "settings_operation_failed",
-                    errorMessage = state.message,
-                    errorContext = "SettingsScreen"
-                )
             }
             else -> {}
         }
@@ -253,8 +222,7 @@ fun SettingsScreen(
                         when {
                             // Ctrl+E: Export data
                             event.isCtrlPressed && event.key == Key.E -> {
-                                if (remoteConfigManager?.isDataExportEnabled() != false &&
-                                    uiState !is SettingsUiState.ExportingData) {
+                                if (uiState !is SettingsUiState.ExportingData) {
                                     viewModel.exportData()
                                 }
                                 true
@@ -698,14 +666,6 @@ fun SettingsScreen(
                                 } else {
                                     GridMonitorScheduler.cancelPeriodicMonitoring(context)
                                 }
-
-                                // Log grid monitoring toggle
-                                analyticsManager?.logCustomEvent(
-                                    eventName = "grid_monitoring_toggled",
-                                    params = mapOf(
-                                        "enabled" to enabled
-                                    )
-                                )
                             },
                             modifier = Modifier.semantics {
                                 role = Role.Switch
@@ -764,8 +724,8 @@ fun SettingsScreen(
                     Text(stringResource(R.string.settings_data_management), style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Export Data (only if enabled via remote config)
-                    if (remoteConfigManager?.isDataExportEnabled() != false) {
+                    // Export Data
+                    run {
                         Button(
                             onClick = { viewModel.exportData() },
                             modifier = Modifier.fillMaxWidth(),
@@ -807,8 +767,8 @@ fun SettingsScreen(
                 }
             }
 
-            // Feedback Section (only show if enabled in remote config)
-            if (remoteConfigManager?.isFeedbackEnabled() != false) {
+            // Feedback Section
+            run {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1032,14 +992,6 @@ fun SettingsScreen(
                                     selectedEnergyProduct = product
                                     scope.launch {
                                         setEnergyProductUseCase(product)
-                                        // Log energy product selection
-                                        analyticsManager?.logCustomEvent(
-                                            eventName = "energy_product_selected",
-                                            params = mapOf(
-                                                "product_type" to product.type.name,
-                                                "display_name" to product.displayName
-                                            )
-                                        )
                                     }
                                     showEnergyProductSelector = false
                                 },
@@ -1144,12 +1096,6 @@ fun SettingsScreen(
                                 feedbackSubmitSuccess = true
                                 feedbackSubmitError = null
                                 showFeedbackDialog = false
-
-                                // Log analytics event
-                                analyticsManager?.logFeedbackSubmitted(
-                                    feedbackType = feedback.type.name,
-                                    rating = feedback.rating
-                                )
                             }
                             .onFailure { error ->
                                 feedbackSubmitError = error.message

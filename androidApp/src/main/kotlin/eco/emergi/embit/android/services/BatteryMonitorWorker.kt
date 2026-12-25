@@ -6,8 +6,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
-import eco.emergi.embit.android.analytics.AnalyticsManager
-import eco.emergi.embit.android.analytics.CrashlyticsManager
+import eco.emergi.embit.domain.repositories.ICrashReporter
 import eco.emergi.embit.domain.usecases.MonitorBatteryUseCase
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -24,22 +23,20 @@ class BatteryMonitorWorker @AssistedInject constructor(
     @Assisted workerParams: WorkerParameters,
     private val monitorBatteryUseCase: MonitorBatteryUseCase,
     private val notificationHelper: BatteryNotificationHelper,
-    private val analyticsManager: AnalyticsManager,
-    private val crashlyticsManager: CrashlyticsManager
+    private val crashReporter: ICrashReporter
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
         return try {
             // Check if monitoring is supported
             if (!monitorBatteryUseCase.isSupported()) {
-                crashlyticsManager.log("Battery monitoring not supported")
+                crashReporter.log("Battery monitoring not supported")
                 return Result.failure()
             }
 
             // Ensure permissions (should already be granted)
             if (!monitorBatteryUseCase.ensurePermissions()) {
-                crashlyticsManager.log("Battery monitoring permissions not granted")
-                analyticsManager.logPermissionDenied("BATTERY_STATS")
+                crashReporter.log("Battery monitoring permissions not granted")
                 return Result.failure()
             }
 
@@ -50,35 +47,22 @@ class BatteryMonitorWorker @AssistedInject constructor(
             }
 
             if (reading != null) {
-                // Update Crashlytics context with current battery state
-                crashlyticsManager.setBatteryPercentage(reading.batteryPercentage)
-                crashlyticsManager.setIsCharging(reading.isCharging)
+                // Update crash reporter context with current battery state
+                crashReporter.setTag("battery_percentage", reading.batteryPercentage.toString())
+                crashReporter.setTag("is_charging", reading.isCharging.toString())
                 reading.temperatureCelsius?.let { temp ->
-                    crashlyticsManager.setBatteryTemperature(temp)
+                    crashReporter.setTag("battery_temperature", temp.toString())
                 }
-
-                // Log battery reading analytics
-                analyticsManager.logBatteryReading(
-                    percentage = reading.batteryPercentage,
-                    temperature = reading.temperatureCelsius ?: 0f,
-                    isCharging = reading.isCharging
-                )
 
                 // Check for notable battery events and show notification if needed
                 checkAndNotify(reading)
                 Result.success()
             } else {
-                crashlyticsManager.log("Failed to collect battery reading (timeout)")
+                crashReporter.log("Failed to collect battery reading (timeout)")
                 Result.retry()
             }
         } catch (e: Exception) {
-            // Log error to Crashlytics
-            crashlyticsManager.logException(e)
-            analyticsManager.logError(
-                errorType = "battery_monitoring_error",
-                errorMessage = e.message,
-                errorContext = "BatteryMonitorWorker"
-            )
+            crashReporter.recordException(e)
             // Don't fail permanently
             Result.retry()
         }

@@ -1,6 +1,8 @@
 package eco.emergi.embit.di
 
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
 import eco.emergi.embit.data.emrgi.EmrgiApiClient
+import eco.emergi.embit.data.emrgi.EmrgiFeatureFlags
 import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.local.EmbitDatabase
@@ -64,6 +66,18 @@ val sharedModule = module {
     single {
         EmrgiSessionRepository(
             apiClient = get(),
+            tokenStore = get()
+        )
+    }
+
+    single {
+        EmrgiFeatureFlags(apiClient = get())
+    }
+
+    single {
+        EmrgiAnalytics(
+            apiClient = get(),
+            analyticsRepository = get(),
             tokenStore = get()
         )
     }
@@ -242,6 +256,13 @@ val sharedModule = module {
         ParticipateInDREventUseCase(
             vppExecutor = get(),
             repository = get()
+        )
+    }
+
+    factory {
+        ObserveVppNavVisibleUseCase(
+            tokenStore = get(),
+            featureFlags = get()
         )
     }
 }

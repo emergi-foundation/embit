@@ -7,7 +7,6 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.hilt)
     alias(libs.plugins.googleServices) apply false
-    alias(libs.plugins.firebaseCrashlytics) apply false
     id("kotlin-kapt")
 }
 
@@ -15,7 +14,6 @@ plugins {
 // run unit tests; an APK built without it cannot initialise Firebase (Auth/FCM) at runtime.
 if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
-    apply(plugin = "com.google.firebase.crashlytics")
 }
 
 // Load keystore properties
@@ -33,6 +31,11 @@ if (localPropertiesFile.exists()) {
     localProperties.load(FileInputStream(localPropertiesFile))
 }
 val devApiBaseUrl = localProperties.getProperty("embit.apiBaseUrl") ?: "https://dev.emrgi.coop"
+
+// Sentry DSNs come from CI secrets (SENTRY_DSN_DEV/STAGING/PRODUCTION, card EMBIT-R3), never
+// committed. Empty by default so a loop worktree/local build still compiles with crash
+// reporting disabled (SentryCrashReporter is a no-op for a blank DSN).
+fun sentryDsn(envVar: String) = System.getenv(envVar) ?: ""
 
 android {
     namespace = "eco.emergi.embit.android"
@@ -89,6 +92,7 @@ android {
             buildConfigField("String", "ENVIRONMENT", "\"development\"")
             buildConfigField("boolean", "ENABLE_LOGGING", "true")
             buildConfigField("String", "API_BASE_URL", "\"$devApiBaseUrl\"")
+            buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn("SENTRY_DSN_DEV")}\"")
         }
         create("staging") {
             dimension = "environment"
@@ -96,6 +100,7 @@ android {
             buildConfigField("String", "ENVIRONMENT", "\"staging\"")
             buildConfigField("boolean", "ENABLE_LOGGING", "true")
             buildConfigField("String", "API_BASE_URL", "\"https://staging.emrgi.coop\"")
+            buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn("SENTRY_DSN_STAGING")}\"")
         }
         create("production") {
             dimension = "environment"
@@ -103,6 +108,7 @@ android {
             buildConfigField("String", "ENVIRONMENT", "\"production\"")
             buildConfigField("boolean", "ENABLE_LOGGING", "false")
             buildConfigField("String", "API_BASE_URL", "\"https://www.emrgi.coop\"")
+            buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn("SENTRY_DSN_PRODUCTION")}\"")
         }
     }
 
@@ -170,6 +176,11 @@ dependencies {
 
     // WorkManager
     implementation(libs.androidx.work.runtime)
+    // Firebase/Crashlytics used to transitively pull in the real com.google.guava:guava,
+    // which WorkManager's ListenableFuture usage (BatteryWorkScheduler, DataSyncScheduler)
+    // needs; now that those are gone, depend on it directly so Gradle doesn't resolve
+    // ListenableFuture to guava's empty conflict-resolution stub.
+    implementation("com.google.guava:guava:33.3.1-android")
 
     // Hilt
     implementation(libs.hilt.android)
@@ -188,15 +199,15 @@ dependencies {
     // DateTime
     implementation(libs.kotlinx.datetime)
 
-    // Firebase
+    // Firebase (Auth + Cloud Messaging only - see libs.versions.toml)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
     implementation(libs.firebase.firestore)
-    implementation(libs.firebase.analytics)
-    implementation(libs.firebase.crashlytics)
-    implementation(libs.firebase.config)
     implementation(libs.firebase.messaging)
     implementation(libs.play.services.auth)
+
+    // Sentry (crash reporting, replaces Crashlytics - see SentryCrashReporter)
+    implementation(libs.sentry.android)
 
     // Testing
     testImplementation(libs.kotlin.test)

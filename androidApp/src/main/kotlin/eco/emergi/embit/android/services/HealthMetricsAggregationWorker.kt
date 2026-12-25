@@ -6,8 +6,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
-import eco.emergi.embit.android.analytics.AnalyticsManager
-import eco.emergi.embit.android.analytics.CrashlyticsManager
+import eco.emergi.embit.domain.repositories.ICrashReporter
 import eco.emergi.embit.domain.usecases.analytics.AggregateHealthMetricsUseCase
 
 /**
@@ -25,56 +24,35 @@ class HealthMetricsAggregationWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val aggregateHealthMetricsUseCase: AggregateHealthMetricsUseCase,
-    private val analyticsManager: AnalyticsManager,
-    private val crashlyticsManager: CrashlyticsManager
+    private val crashReporter: ICrashReporter
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
         return try {
-            crashlyticsManager.log("Starting daily health metrics aggregation")
+            crashReporter.log("Starting daily health metrics aggregation")
 
             // Aggregate yesterday's metrics (default behavior of the use case)
             aggregateHealthMetricsUseCase().fold(
                 onSuccess = {
-                    // Log successful aggregation
-                    crashlyticsManager.log("Health metrics aggregated successfully")
-                    analyticsManager.logCustomEvent(
-                        eventName = "health_metrics_aggregated",
-                        params = mapOf(
-                            "status" to "success",
-                            "timestamp" to System.currentTimeMillis()
-                        )
-                    )
+                    crashReporter.log("Health metrics aggregated successfully")
                     Result.success()
                 },
                 onFailure = { error ->
-                    // Log failure for investigation
-                    crashlyticsManager.log("Health metrics aggregation failed: ${error.message}")
-                    crashlyticsManager.logException(error)
-                    analyticsManager.logError(
-                        errorType = "health_metrics_aggregation_failed",
-                        errorMessage = error.message,
-                        errorContext = "HealthMetricsAggregationWorker"
-                    )
+                    crashReporter.log("Health metrics aggregation failed: ${error.message}")
+                    crashReporter.recordException(error)
 
                     // Retry if the failure might be transient (network issues, etc.)
                     if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
                         Result.retry()
                     } else {
                         // Give up after max retries to avoid infinite loops
-                        crashlyticsManager.log("Max retry attempts reached for health metrics aggregation")
+                        crashReporter.log("Max retry attempts reached for health metrics aggregation")
                         Result.failure()
                     }
                 }
             )
         } catch (e: Exception) {
-            // Catch any unexpected exceptions
-            crashlyticsManager.logException(e)
-            analyticsManager.logError(
-                errorType = "health_metrics_aggregation_error",
-                errorMessage = e.message,
-                errorContext = "HealthMetricsAggregationWorker"
-            )
+            crashReporter.recordException(e)
 
             if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()

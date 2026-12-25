@@ -20,7 +20,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import eco.emergi.embit.android.R
-import eco.emergi.embit.android.analytics.AnalyticsManager
 import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.repositories.IAuthRepository
@@ -40,7 +39,6 @@ import java.util.*
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
-    analyticsManager: AnalyticsManager,
     onNavigateBack: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -59,6 +57,7 @@ fun ProfileScreen(
     val deviceIdentity: DeviceIdentity = koinInject()
     val signedOutSignal: SignedOutSignal = koinInject()
     val userPreferencesRepository: eco.emergi.embit.domain.repositories.IUserPreferencesRepository = koinInject()
+    val emrgiAnalytics: eco.emergi.embit.data.emrgi.EmrgiAnalytics = koinInject()
 
     // Create ViewModel
     val viewModel = remember(scope) {
@@ -75,6 +74,7 @@ fun ProfileScreen(
             deviceIdentity = deviceIdentity,
             signedOutSignal = signedOutSignal,
             userPreferencesRepository = userPreferencesRepository,
+            emrgiAnalytics = emrgiAnalytics,
             viewModelScope = scope
         )
     }
@@ -90,10 +90,6 @@ fun ProfileScreen(
     LaunchedEffect(authState) {
         when (authState) {
             is AuthState.Unauthenticated -> {
-                // Log successful sign out
-                analyticsManager.logLogout()
-                // Clear user ID in analytics
-                analyticsManager.setUserId(null)
                 onSignOut()
             }
             else -> {}

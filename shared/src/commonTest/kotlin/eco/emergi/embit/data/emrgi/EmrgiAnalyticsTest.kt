@@ -1,0 +1,137 @@
+package eco.emergi.embit.data.emrgi
+
+import eco.emergi.embit.domain.models.AnalyticsConsent
+import eco.emergi.embit.domain.repositories.FakeAnalyticsRepository
+import eco.emergi.embit.platform.ApiConfig
+import eco.emergi.embit.platform.DefaultSignedOutSignal
+import eco.emergi.embit.platform.FakeTokenStore
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
+import io.ktor.http.headersOf
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class EmrgiAnalyticsTest {
+
+    private val jsonHeaders = headersOf(HttpHeaders.ContentType, listOf(ContentType.Application.Json.toString()))
+
+    private fun buildAnalytics(
+        tokenStore: FakeTokenStore = FakeTokenStore(initialToken = "abc123"),
+        analyticsRepository: FakeAnalyticsRepository = FakeAnalyticsRepository()
+    ): Pair<EmrgiAnalytics, MutableList<Int>> {
+        val batchSizes = mutableListOf<Int>()
+        val engine = MockEngine { request ->
+            val bodyText = (request.body as TextContent).text
+            val count = Regex("\"name\"").findAll(bodyText).count()
+            batchSizes.add(count)
+            respond(content = """{"accepted":$count}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+        }
+        val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
+        val analytics = EmrgiAnalytics(apiClient, analyticsRepository, tokenStore)
+        return analytics to batchSizes
+    }
+
+    @Test
+    fun `flush sends nothing without analytics consent`() = runTest(UnconfinedTestDispatcher()) {
+        val repo = FakeAnalyticsRepository(initialConsent = AnalyticsConsent.minimalConsent())
+        val (analytics, batchSizes) = buildAnalytics(analyticsRepository = repo)
+
+        analytics.track("embit_app_open")
+        analytics.flush()
+
+        assertTrue(batchSizes.isEmpty(), "expected zero requests without consent")
+    }
+
+    @Test
+    fun `flush sends nothing in local-only mode (no bearer)`() = runTest(UnconfinedTestDispatcher()) {
+        val (analytics, batchSizes) = buildAnalytics(tokenStore = FakeTokenStore(initialToken = null))
+
+        analytics.track("embit_app_open")
+        analytics.flush()
+
+        assertTrue(batchSizes.isEmpty(), "expected zero requests in local-only mode")
+    }
+
+    @Test
+    fun `a partial batch of 3 events is delivered in a single request below the 50 threshold`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val (analytics, batchSizes) = buildAnalytics()
+
+            analytics.track("embit_app_open")
+            analytics.track("embit_login_requested")
+            analytics.track("embit_login_completed")
+            analytics.flush()
+
+            assertEquals(listOf(3), batchSizes)
+        }
+
+    @Test
+    fun `more than 50 queued events are sent in batches of at most 50`() = runTest(UnconfinedTestDispatcher()) {
+        val (analytics, batchSizes) = buildAnalytics()
+
+        repeat(51) { analytics.track("embit_app_open") }
+        analytics.flush()
+
+        assertEquals(listOf(50, 1), batchSizes)
+    }
+
+    @Test
+    fun `an empty queue is not flushed at all`() = runTest(UnconfinedTestDispatcher()) {
+        val (analytics, batchSizes) = buildAnalytics()
+
+        analytics.flush()
+
+        assertTrue(batchSizes.isEmpty())
+    }
+
+    @Test
+    fun `events queued while allowed are dropped when consent is revoked before flush`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val repo = FakeAnalyticsRepository(initialConsent = AnalyticsConsent.fullConsent())
+            val (analytics, batchSizes) = buildAnalytics(analyticsRepository = repo)
+
+            analytics.track("embit_app_open")
+            repo.setConsent(AnalyticsConsent.minimalConsent())
+            analytics.flush()
+
+            assertTrue(batchSizes.isEmpty(), "expected the queued event to be dropped, not sent")
+        }
+
+    @Test
+    fun `events queued while allowed are dropped when the bearer is cleared before flush`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val tokenStore = FakeTokenStore(initialToken = "abc123")
+            val (analytics, batchSizes) = buildAnalytics(tokenStore = tokenStore)
+
+            analytics.track("embit_app_open")
+            tokenStore.clear()
+            analytics.flush()
+
+            assertTrue(batchSizes.isEmpty(), "expected the queued event to be dropped, not sent")
+        }
+
+    @Test
+    fun `a dropped flush clears the queue instead of resending on the next flush`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val tokenStore = FakeTokenStore(initialToken = "abc123")
+            val (analytics, batchSizes) = buildAnalytics(tokenStore = tokenStore)
+
+            analytics.track("embit_app_open")
+            tokenStore.clear()
+            analytics.flush() // dropped: no bearer
+
+            tokenStore.saveToken("new-token")
+            analytics.flush() // nothing left to send
+
+            assertTrue(batchSizes.isEmpty())
+        }
+}
