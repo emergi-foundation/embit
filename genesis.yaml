@@ -17,6 +17,7 @@ backlog:
   labels:
   - embit
   - direct
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828300278484
 - id: EMBIT-H2
   title: Untrack build output, drop legacy app/, trunk main
   type: task
@@ -31,6 +32,22 @@ backlog:
   labels:
   - embit
   - direct
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828300277559
+- id: EMBIT-R1
+  title: embit Ralph loop bootstrap (own board, env, units)
+  type: task
+  description: 'Direct work, 2026-12-24: loop root ~/Documents/loop-roots/embit (clone of origin, trunk main), Asana board ''Fleet Orchestrator — embit'' 1221827670019647 with the canonical sections, config/pm_sync.json + genesis.yaml committed, ~/.config/orch/embit.env (AUTONOMOUS_PROMOTE=0, AUTO_MERGE_ENABLED=0, MAX_INFLIGHT=1, REVIEW_PANEL=enforce, JAVA_HOME/ANDROID_HOME), drop-ins ready-only.conf + zz-review-panel.conf, helper .venv (ruff/pytest), claude-orchestration@embit + claude-pm-sync@embit enabled and active at 17:48 EST. Plan: ~/.claude/plans/replicated-discovering-stardust.md.'
+  acceptance_criteria:
+  - '`systemctl --user is-active claude-orchestration@embit claude-pm-sync@embit` prints active twice; every genesis card appears once on the board (pm-sync log ''Created Asana task … for EMBIT-*'')'
+  size: 1
+  state: done
+  blocked_by: []
+  depends_on: []
+  priority: 1
+  labels:
+  - embit
+  - direct
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828300479386
 - id: EMBIT-H5
   title: 'Make the unit suites green: fix the 13 quarantined tests and empty scripts/quarantined-tests.txt'
   type: task
@@ -40,12 +57,13 @@ backlog:
   - 'the shared test report lists all 12 formerly quarantined tests as passed (`./gradlew :shared:testDebugUnitTest` then inspect shared/build/test-results/testDebugUnitTest/*.xml: failures=0, none skipped)'
   - no test is deleted, @Ignore'd or weakened to pass; every production-code change is explained in the commit message as a bug fix or an intentional behaviour change with the test updated to the new contract
   size: 2
-  state: todo
+  state: in_progress
   blocked_by: []
   depends_on: []
   priority: 0
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828300378872
 - id: EMBIT-A1
   title: EmrgiApiClient (Ktor 3) + TokenStore + DeviceIdentity + ApiConfig
   type: task
@@ -65,6 +83,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828535797431
 - id: EMBIT-A3
   title: 'SQLDelight schema v2: baseline 1.db, clientUuid, SyncState'
   type: task
@@ -83,6 +102,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828300242730
 - id: EMBIT-H3
   title: README + CLAUDE.md refresh; archive the root doc sprawl
   type: task
@@ -102,15 +122,17 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828222038280
 - id: EMBIT-H4
   title: 'CI test gate: android-ci.yml runs verify.sh; JaCoCo XML; actionlint'
   type: task
   description: '.github/workflows/android-ci.yml on push and pull_request to main: JDK 17 temurin + Android SDK setup as in android-dev.yml, writes androidApp/google-services.json from the GOOGLE_SERVICES_JSON secret when it is set, runs `bash verify.sh` (tests + JaCoCo + hygiene) and `./gradlew :androidApp:assembleDevDebug`, uploads the APK; android-dev.yml''s build job gains `needs: test` or is folded into android-ci.yml. shared/build.gradle.kts jacocoTestReport enables the XML report so diff-cover can be switched on (DIFF_COVER_ENFORCE=1) later. scripts/lint_workflows.sh runs a pinned actionlint release binary (downloaded to .tools/, gitignored).
 
 
-    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys.'
+    Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, approved 2026-12-24). Owner: Ralph loop (embit board). Conventions: respect the Koin (shared) / Hilt (androidApp) boundary in CLAUDE.md and swap bindings in shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt; shared code in commonMain with expect/actual in androidMain; Ktor 3 + kotlinx-serialization are already in commonMain; test with Ktor MockEngine and kotlinx-coroutines-test; `bash verify.sh` is the definition of done (unit tests + JaCoCo ≥ 0.60 on :shared + no tracked build output). Build against the backend CONTRACT (the EMBIT-B* cards on the emrgi board / the plan''s API table) with MockEngine, never against a live server. Never commit google-services.json, keystores, local.properties or API keys. Current state (2026-12-24): android-dev.yml on main fails before the build at ''Setup Android SDK'' — android-actions/setup-android@v3''s sdkmanager exits 1 on the hosted runner (both repos, runs 22:47/22:50 UTC); pin the action''s inputs (cmdline-tools version, packages `platforms;android-35 build-tools;34.0.0`, accept-android-sdk-licenses) or install via sdkmanager explicitly so the SDK step is deterministic, then make the dev build green.'
   acceptance_criteria:
   - '`bash verify.sh` exits 0 locally and .github/workflows/android-ci.yml exists running `bash verify.sh` and `:androidApp:assembleDevDebug` on push/pull_request to main'
+  - the 'Android Dev Build' (or its replacement android-ci.yml) run on main is green on GitHub after this change (link the run in the PR)
   - '`grep -rn master .github/workflows` returns nothing'
   - after `./gradlew :shared:jacocoTestReport` the XML report exists under shared/build/reports/jacoco/ (reports.xml.required = true)
   - '`bash scripts/lint_workflows.sh` runs actionlint (pinned version) over every workflow and exits 0'
@@ -121,6 +143,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828300278499
 - id: EMBIT-A2
   title: Firebase phone + Google sign-in → emrgi exchange; local-only mode
   type: task
@@ -142,6 +165,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828300361276
 - id: EMBIT-A4
   title: EmrgiSyncRepository replaces Firestore sync; DataSyncWorker scheduled on sign-in
   type: task
@@ -165,6 +189,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828222058347
 - id: EMBIT-A5
   title: App settings, preferences and consent via GET/PUT /api/v1/me/app-settings
   type: task
@@ -185,6 +210,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828319336394
 - id: EMBIT-A6
   title: Battery health screen from server daily aggregates
   type: task
@@ -204,6 +230,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828535829918
 - id: EMBIT-A7
   title: Feature flags, analytics and Sentry replace Remote Config, Firebase Analytics and Crashlytics
   type: task
@@ -224,6 +251,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828319338334
 - id: EMBIT-A8
   title: FCM token → PATCH /api/v1/devices/{id}
   type: task
@@ -243,6 +271,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828222058361
 - id: EMBIT-A9
   title: VPP over the emrgi API behind embit_vpp_v1
   type: task
@@ -264,6 +293,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828300437045
 - id: EMBIT-A10
   title: 'Profile: feedback, delete my embit data, export'
   type: task
@@ -283,6 +313,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828319346884
 - id: EMBIT-A11
   title: Firebase scope-down (Auth + FCM only) and version 3.0.0
   type: task
@@ -313,6 +344,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828300438758
 - id: EMBIT-R2
   title: 'Play publishing pipeline: Gradle Play Publisher + release workflow'
   type: task
@@ -335,6 +367,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828222069616
 - id: EMBIT-R3
   title: 'Operator: Play Console app, Firebase console providers, release secrets, first internal release'
   type: task
@@ -351,3 +384,4 @@ backlog:
   labels:
   - embit
   - operator
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828319357605
