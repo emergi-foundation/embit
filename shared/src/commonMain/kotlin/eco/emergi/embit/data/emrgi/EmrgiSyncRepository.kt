@@ -49,6 +49,7 @@ class EmrgiSyncRepository(
     private val syncStatusFlow = MutableStateFlow(SyncStatus())
 
     override suspend fun registerDevice(deviceInfo: DeviceInfo): Result<Unit> {
+        if (isRateLimited()) return Result.failure(Exception("Rate limited"))
         val request = DeviceRegistrationRequest(
             deviceKey = deviceInfo.deviceId,
             platform = "android",
@@ -62,7 +63,10 @@ class EmrgiSyncRepository(
                 syncStateStore.set(KEY_DEVICE_ID, result.data.id)
                 Result.success(Unit)
             }
-            is EmrgiResult.Failure -> Result.failure(Exception(describe(result.error)))
+            is EmrgiResult.Failure -> {
+                if (result.error is EmrgiApiError.RateLimited) persistRateLimitWindow(result.error.retryAfterSeconds)
+                Result.failure(Exception(describe(result.error)))
+            }
         }
     }
 
@@ -88,20 +92,25 @@ class EmrgiSyncRepository(
         val deviceId = syncStateStore.get(KEY_DEVICE_ID)
             ?: return SyncResult.Failure("Device not registered")
 
-        rateLimitedUntil()?.let { until ->
-            if (nowMillis() < until) return SyncResult.Failure("Rate limited until $until")
-        }
+        if (isRateLimited()) return SyncResult.Failure("Rate limited until ${rateLimitedUntil()}")
 
         syncStatusFlow.update { it.copy(syncInProgress = true) }
 
+        val plan = chunkForUpload(readings)
         var totalSynced = 0
+        var totalFailed = plan.dropped.size
+        val failureReasons = plan.dropped.map { it.reason }.toMutableList()
         var stopReason: String? = null
-        val queue = ArrayDeque(chunkForUpload(readings))
+        val queue = ArrayDeque(plan.batches)
 
         while (queue.isNotEmpty()) {
             val batch = queue.removeFirst()
             when (val outcome = uploadBatch(deviceId, batch)) {
-                is BatchOutcome.Uploaded -> totalSynced += outcome.syncedCount
+                is BatchOutcome.Uploaded -> {
+                    totalSynced += outcome.syncedCount
+                    totalFailed += outcome.rejected.size
+                    outcome.rejected.forEach { failureReasons.add("${it.clientUuid}: ${it.reason}") }
+                }
                 is BatchOutcome.SplitRequired -> {
                     val mid = batch.size / 2
                     queue.addFirst(batch.subList(mid, batch.size))
@@ -122,14 +131,15 @@ class EmrgiSyncRepository(
             it.copy(
                 syncInProgress = false,
                 lastSyncTimestamp = if (totalSynced > 0) timestamp else it.lastSyncTimestamp,
-                lastSyncError = reason
+                lastSyncError = reason ?: failureReasons.firstOrNull()
             )
         }
 
         return when {
-            reason == null -> SyncResult.Success(totalSynced, timestamp)
-            totalSynced > 0 -> SyncResult.PartialSuccess(totalSynced, readings.size - totalSynced, reason)
-            else -> SyncResult.Failure(reason)
+            reason != null && totalSynced > 0 -> SyncResult.PartialSuccess(totalSynced, readings.size - totalSynced, reason)
+            reason != null -> SyncResult.Failure(reason)
+            totalFailed > 0 -> SyncResult.PartialSuccess(totalSynced, totalFailed, failureReasons.joinToString("; "))
+            else -> SyncResult.Success(totalSynced, timestamp)
         }
     }
 
@@ -139,12 +149,13 @@ class EmrgiSyncRepository(
         val path = "$DEVICES_PATH/$deviceId/readings"
         return when (val result = apiClient.post<ReadingsUploadResponse, ReadingsUploadRequest>(path, request, flagGated = true)) {
             is EmrgiResult.Success -> {
-                val rejected = result.data.rejected.map { it.clientUuid }.toSet()
-                val syncedUuids = batch.map { it.clientUuid }.filterNot { it in rejected }
+                val rejected = result.data.rejected
+                val rejectedUuids = rejected.map { it.clientUuid }.toSet()
+                val syncedUuids = batch.map { it.clientUuid }.filterNot { it in rejectedUuids }
                 if (syncedUuids.isNotEmpty()) {
                     batteryRepository.markReadingsAsSynced(syncedUuids, nowMillis())
                 }
-                BatchOutcome.Uploaded(syncedUuids.size)
+                BatchOutcome.Uploaded(syncedUuids.size, rejected)
             }
             is EmrgiResult.Failure -> when (val error = result.error) {
                 EmrgiApiError.PayloadTooLarge ->
@@ -152,7 +163,7 @@ class EmrgiSyncRepository(
                     else BatchOutcome.Error("A single reading was rejected as too large")
                 is EmrgiApiError.RateLimited -> {
                     val retryAfterSeconds = error.retryAfterSeconds ?: DEFAULT_RETRY_AFTER_SECONDS
-                    syncStateStore.set(KEY_RATE_LIMITED_UNTIL, (nowMillis() + retryAfterSeconds * 1000L).toString())
+                    persistRateLimitWindow(retryAfterSeconds)
                     BatchOutcome.RateLimited(retryAfterSeconds)
                 }
                 EmrgiApiError.FeatureOff -> BatchOutcome.FeatureOff
@@ -163,33 +174,52 @@ class EmrgiSyncRepository(
 
     private suspend fun rateLimitedUntil(): Long? = syncStateStore.get(KEY_RATE_LIMITED_UNTIL)?.toLongOrNull()
 
+    /** True while a previously persisted 429 not-before window has not yet elapsed. */
+    private suspend fun isRateLimited(): Boolean = rateLimitedUntil()?.let { nowMillis() < it } ?: false
+
+    /** Persists a not-before timestamp so every request path skips its next call until it elapses. */
+    private suspend fun persistRateLimitWindow(retryAfterSeconds: Int?) {
+        val seconds = retryAfterSeconds ?: DEFAULT_RETRY_AFTER_SECONDS
+        syncStateStore.set(KEY_RATE_LIMITED_UNTIL, (nowMillis() + seconds * 1000L).toString())
+    }
+
     /**
      * Splits [readings] into upload batches honoring both client-side caps - at most
      * [MAX_BATCH_ITEMS] items and at most [maxBatchBytes] bytes once serialized as the wire
      * request - before a single request is sent. The server's own 413 remains a fallback for
-     * any batch that still comes in over its limit (e.g. a looser client-side byte estimate).
+     * any batch that still comes in over its limit (e.g. a looser client-side byte estimate). A
+     * reading whose own serialized size alone exceeds [maxBatchBytes] can never fit in any batch,
+     * even alone, so it is dropped (not sent) and reported in [ChunkPlan.dropped] instead.
      */
-    private fun chunkForUpload(readings: List<SyncableBatteryReading>): List<List<SyncableBatteryReading>> {
+    private fun chunkForUpload(readings: List<SyncableBatteryReading>): ChunkPlan {
         val batches = mutableListOf<List<SyncableBatteryReading>>()
+        val dropped = mutableListOf<DroppedReading>()
         var current = mutableListOf<SyncableBatteryReading>()
         for (reading in readings) {
+            if (serializedByteSize(listOf(reading)) > maxBatchBytes) {
+                dropped.add(
+                    DroppedReading(
+                        reading.clientUuid,
+                        "reading ${reading.clientUuid} exceeds the $maxBatchBytes byte client-side cap alone and was dropped"
+                    )
+                )
+                continue
+            }
             val candidate = current + reading
-            val fitsCurrent = candidate.size <= MAX_BATCH_ITEMS && serializedByteSize(candidate) <= maxBatchBytes
-            when {
-                fitsCurrent -> current = candidate.toMutableList()
-                current.isEmpty() -> {
-                    // A single reading already exceeds the byte cap; send it alone (the 413 fallback covers the rest).
-                    batches.add(listOf(reading))
-                }
-                else -> {
-                    batches.add(current)
-                    current = mutableListOf(reading)
-                }
+            if (candidate.size <= MAX_BATCH_ITEMS && serializedByteSize(candidate) <= maxBatchBytes) {
+                current = candidate.toMutableList()
+            } else {
+                batches.add(current)
+                current = mutableListOf(reading)
             }
         }
         if (current.isNotEmpty()) batches.add(current)
-        return batches
+        dropped.forEach { println("EmrgiSyncRepository: ${it.reason}") }
+        return ChunkPlan(batches, dropped)
     }
+
+    private data class ChunkPlan(val batches: List<List<SyncableBatteryReading>>, val dropped: List<DroppedReading>)
+    private data class DroppedReading(val clientUuid: String, val reason: String)
 
     private fun serializedByteSize(batch: List<SyncableBatteryReading>): Int =
         json.encodeToString(ReadingsUploadRequest.serializer(), ReadingsUploadRequest(batch.map { it.toWireModel() }))
@@ -206,6 +236,7 @@ class EmrgiSyncRepository(
     ): Result<List<SyncableBatteryReading>> {
         val deviceId = syncStateStore.get(KEY_DEVICE_ID)
             ?: return Result.failure(Exception("Device not registered"))
+        if (isRateLimited()) return Result.failure(Exception("Rate limited"))
 
         var since = syncStateStore.get(KEY_RESTORE_CURSOR)
             ?: Instant.fromEpochMilliseconds(startTimestamp).toString()
@@ -230,7 +261,10 @@ class EmrgiSyncRepository(
                     if (nextSince == null) break
                     since = nextSince
                 }
-                is EmrgiResult.Failure -> return Result.failure(Exception(describe(result.error)))
+                is EmrgiResult.Failure -> {
+                    if (result.error is EmrgiApiError.RateLimited) persistRateLimitWindow(result.error.retryAfterSeconds)
+                    return Result.failure(Exception(describe(result.error)))
+                }
             }
         }
 
@@ -311,7 +345,7 @@ class EmrgiSyncRepository(
     )
 
     private sealed class BatchOutcome {
-        data class Uploaded(val syncedCount: Int) : BatchOutcome()
+        data class Uploaded(val syncedCount: Int, val rejected: List<RejectedItem> = emptyList()) : BatchOutcome()
         data object SplitRequired : BatchOutcome()
         data class RateLimited(val retryAfterSeconds: Int) : BatchOutcome()
         data object FeatureOff : BatchOutcome()

@@ -3,6 +3,7 @@ package eco.emergi.embit.data.emrgi
 import eco.emergi.embit.data.local.FakeSyncStateStore
 import eco.emergi.embit.domain.models.BatteryState
 import eco.emergi.embit.domain.models.ChargingType
+import eco.emergi.embit.domain.models.DeviceInfo
 import eco.emergi.embit.domain.models.SyncResult
 import eco.emergi.embit.domain.models.SyncableBatteryReading
 import eco.emergi.embit.platform.ApiConfig
@@ -355,32 +356,122 @@ class EmrgiSyncRepositoryTest {
     }
 
     @Test
-    fun `rejected items are excluded from markReadingsAsSynced`() = runTest(UnconfinedTestDispatcher()) {
-        val engine = MockEngine { request ->
-            val body = uploadRequestBody(request)
-            respond(
-                content = wireJson.encodeToString(
-                    ReadingsUploadResponse.serializer(),
-                    ReadingsUploadResponse(
-                        accepted = body.items.size - 1,
-                        duplicates = 0,
-                        rejected = listOf(RejectedItem(clientUuid = body.items.first().clientUuid, reason = "invalid"))
-                    )
-                ),
-                status = HttpStatusCode.OK,
-                headers = jsonHeaders
-            )
+    fun `rejected items are excluded and reported in the result`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val engine = MockEngine { request ->
+                val body = uploadRequestBody(request)
+                respond(
+                    content = wireJson.encodeToString(
+                        ReadingsUploadResponse.serializer(),
+                        ReadingsUploadResponse(
+                            accepted = body.items.size - 1,
+                            duplicates = 0,
+                            rejected = listOf(RejectedItem(clientUuid = body.items.first().clientUuid, reason = "invalid"))
+                        )
+                    ),
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders
+                )
+            }
+            val batteryRepository = FakeBatteryRepository()
+            val repository = buildRepository(engine, batteryRepository)
+            val batch = readings(3)
+
+            val result = repository.syncBatteryReadings(batch)
+
+            assertEquals(setOf(batch[1].clientUuid, batch[2].clientUuid), batteryRepository.markedSyncedCalls.flatten().toSet())
+            assertTrue(result is SyncResult.PartialSuccess)
+            val partial = result as SyncResult.PartialSuccess
+            assertEquals(2, partial.syncedCount)
+            assertEquals(1, partial.failedCount)
+            assertTrue(partial.error.contains(batch[0].clientUuid))
+            assertTrue(partial.error.contains("invalid"))
         }
-        val batteryRepository = FakeBatteryRepository()
-        val repository = buildRepository(engine, batteryRepository)
-        val batch = readings(3)
 
-        val result = repository.syncBatteryReadings(batch)
+    @Test
+    fun `an oversized single reading is dropped, not sent`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var requestCount = 0
+            val engine = MockEngine {
+                requestCount += 1
+                respond(content = "", status = HttpStatusCode.InternalServerError)
+            }
+            val batteryRepository = FakeBatteryRepository()
+            // Even a single reading's own serialized JSON is well over 50 bytes.
+            val repository = buildRepository(engine, batteryRepository, maxBatchBytes = 50)
 
-        assertEquals(setOf(batch[1].clientUuid, batch[2].clientUuid), batteryRepository.markedSyncedCalls.flatten().toSet())
-        assertTrue(result is SyncResult.Success)
-        assertEquals(2, (result as SyncResult.Success).syncedCount)
-    }
+            val result = repository.syncBatteryReadings(readings(1))
+
+            assertEquals(0, requestCount, "the oversized reading must never be sent")
+            assertTrue(batteryRepository.markedSyncedCalls.isEmpty())
+            assertTrue(result is SyncResult.PartialSuccess)
+            val partial = result as SyncResult.PartialSuccess
+            assertEquals(0, partial.syncedCount)
+            assertEquals(1, partial.failedCount)
+        }
+
+    @Test
+    fun `registerDevice honors a persisted rate-limit window`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var requestCount = 0
+            val engine = MockEngine {
+                requestCount += 1
+                respond(
+                    content = "",
+                    status = HttpStatusCode.TooManyRequests,
+                    headers = headersOf(HttpHeaders.RetryAfter, listOf("5"))
+                )
+            }
+            val syncStateStore = FakeSyncStateStore(mapOf("device_id" to DEVICE_ID))
+            val repository = buildRepository(engine, syncStateStore = syncStateStore)
+            val deviceInfo = DeviceInfo(
+                deviceId = DEVICE_ID,
+                deviceName = "Pixel",
+                deviceModel = "Pixel 8",
+                osVersion = "14",
+                appVersion = "2.2.3",
+                lastActiveTimestamp = 0,
+                manufacturer = "Google"
+            )
+
+            val firstResult = repository.registerDevice(deviceInfo)
+
+            assertEquals(1, requestCount)
+            assertTrue(firstResult.isFailure)
+            assertTrue(syncStateStore.get("rate_limited_until")?.toLongOrNull() != null)
+
+            val secondResult = repository.registerDevice(deviceInfo)
+
+            assertEquals(1, requestCount, "still inside the persisted window: no second request")
+            assertTrue(secondResult.isFailure)
+        }
+
+    @Test
+    fun `restore honors a persisted rate-limit window`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var requestCount = 0
+            val engine = MockEngine {
+                requestCount += 1
+                respond(
+                    content = "",
+                    status = HttpStatusCode.TooManyRequests,
+                    headers = headersOf(HttpHeaders.RetryAfter, listOf("5"))
+                )
+            }
+            val syncStateStore = FakeSyncStateStore(mapOf("device_id" to DEVICE_ID))
+            val repository = buildRepository(engine, syncStateStore = syncStateStore)
+
+            val firstResult = repository.fetchBatteryReadings(startTimestamp = 0, endTimestamp = 0, limit = 1000)
+
+            assertEquals(1, requestCount)
+            assertTrue(firstResult.isFailure)
+            assertTrue(syncStateStore.get("rate_limited_until")?.toLongOrNull() != null)
+
+            val secondResult = repository.fetchBatteryReadings(startTimestamp = 0, endTimestamp = 0, limit = 1000)
+
+            assertEquals(1, requestCount, "still inside the persisted window: no second request")
+            assertTrue(secondResult.isFailure)
+        }
 
     private fun sampleWireReading(clientUuid: String) = ReadingWireModel(
         clientUuid = clientUuid,
