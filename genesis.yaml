@@ -56,14 +56,73 @@ backlog:
   - '`bash verify.sh` exits 0 and `grep -vc ''^#'' scripts/quarantined-tests.txt` prints 0 (no quarantined tests remain)'
   - 'the shared test report lists all 12 formerly quarantined tests as passed (`./gradlew :shared:testDebugUnitTest` then inspect shared/build/test-results/testDebugUnitTest/*.xml: failures=0, none skipped)'
   - no test is deleted, @Ignore'd or weakened to pass; every production-code change is explained in the commit message as a bug fix or an intentional behaviour change with the test updated to the new contract
+  - 'commonTest compiles for every :shared target: no JVM-only API in shared/src/commonTest (no System.currentTimeMillis(), no toSortedMap()/java.util); `./gradlew :shared:compileTestKotlinJs` (or the js test compile task the plugin registers) succeeds alongside `bash verify.sh`'
+  - PredictBatteryLifeUseCase computes the discharge rate only from readings after the most recent charging→discharging transition (or only readings in the current battery state); a test with 40% two hours ago, 80% at unplug thirty minutes ago and 70% now yields a finite, positive drain and a sensible hoursRemaining (not 999 h / 0 %/h)
+  - SyncBatteryDataUseCase.getDeviceId() never yields the string 'null' for a missing Build.MODEL or Build.DEVICE (same fallback as the device-name path; test)
+  - 'GetChargingAnalyticsUseCase.formatDecimal formats from a rounded integer (e.g. cents) instead of truncating `((rounded - intPart) * multiplier).toInt()`: tests assert formatDecimal(1.15, 2) == "1.15", formatDecimal(0.29, 2) == "0.29", formatDecimal(1.14, 2) == "1.14", a negative value, and decimalPlaces = 3'
+  - 'the Hilt graph resolves AppStateManager: either a @Provides CoroutineDispatcher binding (qualified, Dispatchers.IO) in a Hilt module or the test dispatcher injected through a secondary/@VisibleForTesting constructor so the @Inject constructor has no unbound parameter; `./gradlew :androidApp:assembleDevDebug` succeeds and is listed in the commit message'
   size: 2
-  state: in_progress
+  state: todo
   blocked_by: []
   depends_on: []
   priority: 0
   labels:
   - embit
   pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828300378872
+  pm_metadata:
+    failure_count: 1
+    last_failure:
+      at: '2026-12-25T02:04:01Z'
+      reason: task.stalemate -- stalemate -- iterations stopped changing the tree while criteria stayed unmet (iterations=3)
+      step: verify
+      exit_code: null
+      log_path: journalctl --user -u claude-orchestration@embit on muir; work log /home/ess/Documents/loop-roots/embit/docs/project_notes/issues.md
+      log_tail:
+      - '2026-12-24 20:58:39,961 INFO core.llm.claude_code_client: [claude:Bash] ls && cat verify.sh 2>/dev/null | head -80'
+      - '2026-12-24 20:58:43,664 INFO core.llm.claude_code_client: [claude:Bash] timeout 580 bash verify.sh 2>&1 | tail -150'
+      - '2026-12-24 21:00:04,195 INFO core.llm.claude_code_client: [claude:Bash] echo "=== quarantine file ===" && cat scripts/quarantined-tests.txt && echo "==='
+      - '2026-12-24 21:00:06,575 INFO core.llm.claude_code_client: [claude:text] Good, that criterion holds. Now let me check the js test compile task and inspect the test XML results for the 12 former'
+      - '2026-12-24 21:00:07,724 INFO core.llm.claude_code_client: [claude:Bash] grep -n "testDebugUnitTest\|testReleaseUnitTest\|excludeTestsMatching\|quarantin'
+      - '2026-12-24 21:00:10,265 INFO core.llm.claude_code_client: [claude:text] Since the quarantine list is now empty, the filter excludes nothing — so this is a no-op already, meaning all tests run '
+      - '2026-12-24 21:00:11,471 INFO core.llm.claude_code_client: [claude:Bash] grep -n "js(" shared/build.gradle.kts | head -5
+
+        echo "---"
+
+        ./gradlew tasks --all'
+      - '2026-12-24 21:01:53,664 INFO core.llm.claude_code_client: [claude:Bash] timeout 300 ./gradlew --no-daemon --console=plain :shared:compileTestKotlinJs 2>'
+      - '2026-12-24 21:03:03,794 INFO core.llm.claude_code_client: [claude:text] That passes too. Now let''s check the test XML results for failures/skipped counts and confirm the 12 formerly-quarantine'
+      - '2026-12-24 21:03:06,094 INFO core.llm.claude_code_client: [claude:Bash] grep -rL ''failures="0"'' shared/build/test-results/testDebugUnitTest/*.xml 2>/dev'
+      - '2026-12-24 21:03:11,429 INFO core.llm.claude_code_client: [claude:text] All failures=0 and skipped=0 across the board. Let''s confirm the specific formerly-quarantined test classes are present '
+      - '2026-12-24 21:03:13,598 INFO core.llm.claude_code_client: [claude:Bash] for f in PredictBatteryLifeUseCaseTest SyncBatteryDataUseCaseTest AuthViewModelT'
+      - '2026-12-24 21:03:18,457 INFO core.llm.claude_code_client: [claude:Bash] grep -o ''tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"'' andr'
+      - '2026-12-24 21:03:23,729 INFO core.llm.claude_code_client: [claude:Bash] find shared/src -iname "PredictBatteryLifeUseCase.kt" -o -iname "SyncBatteryData'
+      - '2026-12-24 21:03:28,402 INFO core.llm.claude_code_client: [claude:Read] /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-H5/shared/src/commonMain/kotlin/eco/emergi/embit/domain/usecases/PredictBatteryLifeUseCase.kt'
+      - '2026-12-24 21:03:32,619 INFO core.llm.claude_code_client: [claude:text] This implements exactly the acceptance criterion (filter to readings after the most recent charging/discharging transiti'
+      - '2026-12-24 21:03:33,941 INFO core.llm.claude_code_client: [claude:Read] /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-H5/shared/src/androidMain/kotlin/eco/emergi/embit/domain/usecases/sync/SyncBatteryDataUseCase.kt'
+      - '2026-12-24 21:03:39,734 INFO core.llm.claude_code_client: [claude:text] Both criteria are correctly fixed. Everything is already green from iteration 1 — let me check the `.venv` untracked dir'
+      - '2026-12-24 21:03:40,872 INFO core.llm.claude_code_client: [claude:Bash] git status --porcelain && echo "---venv---" && ls -la .venv 2>/dev/null | head -'
+      - '2026-12-24 21:03:54,320 INFO core.llm.claude_code_client: [claude:text] All acceptance criteria for EMBIT-H5 are already satisfied by the prior commit (`11496d8`, iteration 1) — no further cha'
+      - '2026-12-24 21:03:54,376 INFO core.llm.claude_code_client: [claude:done] 342.2s, 16 turns, cost=$0.5318 (subscription)'
+      - '2026-12-24 21:03:55,157 WARNING agents.pair_programmer.agent: JSON parse failed, extracting from code blocks'
+      - '2026-12-24 21:03:55,172 WARNING agents.pair_programmer.agent: Could not extract files from agent output; wrote raw to data/ for debug'
+      - '2026-12-24 21:03:55,174 WARNING agents.pair_programmer.agent: Task EMBIT-H5 did not complete: agent output could not be parsed into files/tests'
+      - '2026-12-24 21:03:55,174 ERROR core.ralph_loop.driver: Pair Programmer failed: agent output could not be parsed into files/tests'
+      - '2026-12-24 21:03:55,176 INFO core.cost_tracker.subscription_tracker: Usage recorded: ralph-loop/claude-haiku-4-5-20251001 - 150 in + 602 out = 752 tokens (~$0.0032 equivalent)'
+      - '2026-12-24 21:03:55,184 ERROR core.ralph_loop.driver: Stalemate detected for task EMBIT-H5. Aborting.'
+      - '2026-12-24 21:03:55,509 INFO core.messaging.nats_client: Created stream: TASKS'
+      - '2026-12-24 21:03:55,520 INFO core.messaging.nats_client: Created stream: AGENTS'
+      - '2026-12-24 21:03:55,537 INFO core.messaging.nats_client: Created stream: COSTS'
+      - '2026-12-24 21:03:55,537 INFO core.messaging.nats_client: Connected to NATS at nats://localhost:14222'
+      - '2026-12-24 21:03:55,537 INFO core.ralph_loop.driver: Event: task.stalemate - {''task_id'': ''EMBIT-H5'', ''iterations'': 3}'
+      - '2026-12-24 21:03:56,893 INFO httpx: HTTP Request: POST http://100.122.2.116:3457/mcp/ "HTTP/1.1 200 OK"'
+      - '2026-12-24 21:03:56,899 INFO mcp.client.streamable_http: Negotiated protocol version: 2025-11-25'
+      - '2026-12-24 21:03:56,916 INFO httpx: HTTP Request: POST http://100.122.2.116:3457/mcp/ "HTTP/1.1 202 Accepted"'
+      - '2026-12-24 21:03:56,934 INFO httpx: HTTP Request: POST http://100.122.2.116:3457/mcp/ "HTTP/1.1 200 OK"'
+      - '2026-12-24 21:03:56,976 INFO httpx: HTTP Request: POST http://100.122.2.116:3457/mcp/ "HTTP/1.1 200 OK"'
+      - '2026-12-24 21:03:58,997 INFO core.ralph_loop.worktree: [worktree] removed /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-H5'
+      - '2026-12-24 21:04:00,917 ERROR __main__: ❌ Task EMBIT-H5 failed'
+      - '2026-12-24 21:04:01,152 INFO __main__: Updated EMBIT-H5 state: failed'
+    failure_reason: task.stalemate -- stalemate -- iterations stopped changing the tree while criteria stayed unmet (iterations=3)
 - id: EMBIT-A1
   title: EmrgiApiClient (Ktor 3) + TokenStore + DeviceIdentity + ApiConfig
   type: task
@@ -77,7 +136,7 @@ backlog:
   - BuildConfig.API_BASE_URL per flavor equals the emrgi hosts above and `grep -rn 'embit.eco' androidApp shared` returns nothing
   - '`./gradlew :androidApp:assembleDevDebug` succeeds; no Firebase code path changed'
   size: 2
-  state: todo
+  state: in_progress
   blocked_by: []
   depends_on: []
   priority: 1
@@ -385,3 +444,89 @@ backlog:
   - embit
   - operator
   pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828319357605
+- id: EMBIT-A12
+  title: 'Autopilot onboarding + settings: scoped grants, constraints, one-tap revoke, action log'
+  type: task
+  description: 'After sign-in a single screen ''Let emrgi run this for you'' proposes the four Autopilot scopes (answer grid events, shape charging, notifications, share impact) with default constraints (quiet hours 22:00–07:00, minimum battery 30%, ≤ 3 events/week); nothing is granted until the member taps Confirm, which PUTs /api/v1/me/autopilot; each scope can be toggled first. Settings → Autopilot shows every scope with its constraints, a one-tap Revoke per scope, and the transparency log from GET /api/v1/me/autopilot/actions (what emrgi did on the member''s behalf and why). Local-only mode offers the same screen for on-device-only automation (no server grant, clearly labelled). Replaces the Settings sync toggle as the way automation starts. No pre-checked money/marketing anywhere. Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, addendum 2026-12-24 evening: one hands-off autopilot experience that grows by impact). Owner: Ralph loop (embit board). Conventions: Koin (shared) / Hilt (androidApp) boundary per CLAUDE.md; shared code in commonMain, expect/actual in androidMain; Ktor MockEngine tests against the backend CONTRACT (EMBIT-B* cards), never a live server; `bash verify.sh` is the definition of done; no dollar figures anywhere in the app''s growth surfaces; glossary: Capacity on call, Homes/Devices enrolled, Energy shifted (kWh), Events answered, Participation points. Backend dependency: EMBIT-B19 (autopilot grants API) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; MockEngine tests: Confirm with two scopes on PUTs exactly those scopes; nothing is PUT before Confirm; Revoke PUTs the scope inactive; the action log renders newest first'
+  - a ViewModel test asserts the server is never called in local-only mode and that defaults match the card (quiet hours, 30%, 3/week)
+  - '`grep -rn ''\$'' androidApp/src/main/res shared/src/commonMain --include=*.kt --include=*.xml | grep -v ''R.string\|\${''` finds no dollar-figure copy on these screens'
+  size: 3
+  state: backlog
+  blocked_by:
+  - EMBIT-A2
+  - EMBIT-A5
+  depends_on:
+  - EMBIT-A2
+  - EMBIT-A5
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A13
+  title: 'Home = impact + points: capacity on call, energy shifted, CO2 avoided, events answered, community totals'
+  type: task
+  description: 'The home screen becomes the impact view fed by GET /api/v1/impact/me and GET /api/v1/me/points: Capacity on call (kW), Energy shifted (kWh), CO2 avoided, Events answered, Participation points, plus the member''s region totals from GET /api/v1/impact/community?region=. Offline shows the last cached figures with a timestamp. Battery health and history move one tap away. Glossary wording exactly; no dollar figures; no location finer than region. Local-only mode shows on-device figures only (no community block). Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, addendum 2026-12-24 evening: one hands-off autopilot experience that grows by impact). Owner: Ralph loop (embit board). Conventions: Koin (shared) / Hilt (androidApp) boundary per CLAUDE.md; shared code in commonMain, expect/actual in androidMain; Ktor MockEngine tests against the backend CONTRACT (EMBIT-B* cards), never a live server; `bash verify.sh` is the definition of done; no dollar figures anywhere in the app''s growth surfaces; glossary: Capacity on call, Homes/Devices enrolled, Energy shifted (kWh), Events answered, Participation points. Backend dependency: EMBIT-B17 + EMBIT-B18 (points, impact + community API) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; MockEngine tests for the impact/points/community responses and for offline caching; a UI/state test asserts the five glossary labels and that no ''$'' appears'
+  - local-only mode renders without any HTTP call (test)
+  size: 3
+  state: backlog
+  blocked_by:
+  - EMBIT-A5
+  - EMBIT-A6
+  depends_on:
+  - EMBIT-A5
+  - EMBIT-A6
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A14
+  title: Invite flow + impact share card
+  type: task
+  description: 'Invite: GET /api/v1/me/invite → share sheet with the join URL and a short message (''Join me in the emrgi cooperative — we both earn participation points''); after an invitee joins, the points entry appears in the member''s points list. Share impact: with the impact_sharing scope granted, ''Share my impact'' fetches GET /api/v1/me/impact-card and opens the share sheet with the image + the public /impact/<token> link; without the scope it offers to grant it first (A12 screen). Never shares name (unless the member opted in on the server), address or dollar figures. Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, addendum 2026-12-24 evening: one hands-off autopilot experience that grows by impact). Owner: Ralph loop (embit board). Conventions: Koin (shared) / Hilt (androidApp) boundary per CLAUDE.md; shared code in commonMain, expect/actual in androidMain; Ktor MockEngine tests against the backend CONTRACT (EMBIT-B* cards), never a live server; `bash verify.sh` is the definition of done; no dollar figures anywhere in the app''s growth surfaces; glossary: Capacity on call, Homes/Devices enrolled, Energy shifted (kWh), Events answered, Participation points. Backend dependency: EMBIT-B20 (invitations + share cards) and EMBIT-B19 (impact_sharing scope) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; MockEngine tests: invite URL carries the member''s code; share requires the impact_sharing scope (no card fetch without it); the share payload contains the image and the public link only'
+  - 'copy review test: the share message contains no ''$'' and no address field'
+  size: 2
+  state: backlog
+  blocked_by:
+  - EMBIT-A2
+  depends_on:
+  - EMBIT-A2
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A15
+  title: 'Community: region leaderboard and opted-in members'
+  type: task
+  description: 'A Community tab ranks grid regions by capacity on call and energy shifted from GET /api/v1/impact/community (aggregate, k-anonymous as served), shows the member''s own region highlighted, and lists opted-in members by display name only when the server returns them; a ''Show me on the leaderboard'' toggle writes preferences.show_on_leaderboard through /api/v1/me/app-settings (A5). Hidden unless flag embit_impact_v1 (A7 flags). No individual ranking without opt-in; no dollar figures. Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, addendum 2026-12-24 evening: one hands-off autopilot experience that grows by impact). Owner: Ralph loop (embit board). Conventions: Koin (shared) / Hilt (androidApp) boundary per CLAUDE.md; shared code in commonMain, expect/actual in androidMain; Ktor MockEngine tests against the backend CONTRACT (EMBIT-B* cards), never a live server; `bash verify.sh` is the definition of done; no dollar figures anywhere in the app''s growth surfaces; glossary: Capacity on call, Homes/Devices enrolled, Energy shifted (kWh), Events answered, Participation points. Backend dependency: EMBIT-B18 (community API) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; tests: tab hidden when the flag is false; regions render from the community response; the opt-in toggle PUTs preferences.show_on_leaderboard and the opted-in list renders only server-provided names'
+  size: 2
+  state: backlog
+  blocked_by:
+  - EMBIT-A13
+  depends_on:
+  - EMBIT-A13
+  priority: 1
+  labels:
+  - embit
+- id: EMBIT-A16
+  title: 'Autopilot executor: act under grants within constraints, offline-safe, every action reported'
+  type: task
+  description: 'A WorkManager-driven executor acts only under scopes the member granted (cached from GET /api/v1/me/autopilot, refreshed daily): grid_events → applies the device-side response to pushed/polled VPP events (A9) when within quiet hours/min-battery/max-events constraints, otherwise logs a skipped action with the reason; charging_optimization → schedules charging recommendations/limits the device supports (Android charging-limit APIs where available, else notifications) within constraints; every executed or skipped action is POSTed to /api/v1/me/autopilot/actions with scope, action, payload and outcome (batched offline). Revoking a scope stops the executor for that scope within one work cycle. The legacy VppScreen''s manual controls become a view of what Autopilot did. Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md, addendum 2026-12-24 evening: one hands-off autopilot experience that grows by impact). Owner: Ralph loop (embit board). Conventions: Koin (shared) / Hilt (androidApp) boundary per CLAUDE.md; shared code in commonMain, expect/actual in androidMain; Ktor MockEngine tests against the backend CONTRACT (EMBIT-B* cards), never a live server; `bash verify.sh` is the definition of done; no dollar figures anywhere in the app''s growth surfaces; glossary: Capacity on call, Homes/Devices enrolled, Energy shifted (kWh), Events answered, Participation points. Backend dependency: EMBIT-B19 (grants + action log) and EMBIT-B11 (VPP) must be merged on emrgi main first — the operator promotes this card to Ready once it is; until then it stays in Backlog.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0; tests: an event inside quiet hours is skipped and logged with reason; below min battery is skipped; a granted event outside constraints is executed and reported; a revoked scope stops execution; offline actions are queued and flushed'
+  - no action is taken for a scope the cached grants mark inactive (test)
+  size: 3
+  state: backlog
+  blocked_by:
+  - EMBIT-A9
+  - EMBIT-A12
+  depends_on:
+  - EMBIT-A9
+  - EMBIT-A12
+  priority: 1
+  labels:
+  - embit
