@@ -6,6 +6,8 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -33,15 +35,17 @@ class AndroidTokenStore(
     private var prefs: SharedPreferences = createPrefs()
     private val _tokenFlow = MutableStateFlow(readInitialToken())
     override val tokenFlow: StateFlow<String?> = _tokenFlow
+    private val writeMutex = Mutex()
 
     override suspend fun getToken(): String? = _tokenFlow.value
 
-    override suspend fun saveToken(token: String) {
+    /** Serialized with [clear] via [writeMutex] so the prefs write and the flow update never interleave. */
+    override suspend fun saveToken(token: String) = writeMutex.withLock {
         prefs.edit().putString(KEY_TOKEN, token).apply()
         _tokenFlow.value = token
     }
 
-    override suspend fun clear() {
+    override suspend fun clear() = writeMutex.withLock {
         prefs.edit().remove(KEY_TOKEN).apply()
         _tokenFlow.value = null
     }

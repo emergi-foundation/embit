@@ -49,4 +49,18 @@ class DeviceIdentityTest {
 
         assertEquals(1, ids.size, "expected every concurrent caller to observe the same device id, got: $ids")
     }
+
+    @Test
+    fun `two instances racing on empty prefs produce one id`() = runBlocking(Dispatchers.Default) {
+        val prefs = FakeSharedPreferences()
+        val context = contextBackedBy(prefs)
+        val instanceOne = AndroidDeviceIdentity(context)
+        val instanceTwo = AndroidDeviceIdentity(context)
+
+        val ids = (1..50).map { i ->
+            async { if (i % 2 == 0) instanceOne.getOrCreateDeviceId() else instanceTwo.getOrCreateDeviceId() }
+        }.awaitAll().toSet()
+
+        assertEquals(1, ids.size, "expected both instances racing on empty prefs to observe one id, got: $ids")
+    }
 }

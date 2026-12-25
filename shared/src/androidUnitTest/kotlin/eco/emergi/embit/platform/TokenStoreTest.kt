@@ -4,6 +4,10 @@ import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import java.security.GeneralSecurityException
 import kotlin.test.Test
@@ -112,5 +116,22 @@ class TokenStoreTest {
 
         store.clear()
         assertNull(store.tokenFlow.value)
+    }
+
+    @Test
+    fun `interleaved saveToken and clear calls leave prefs and the token flow consistent`() = runBlocking(Dispatchers.Default) {
+        val prefs = FakeSharedPreferences()
+        val context = mockk<Context>(relaxed = true)
+        val store = AndroidTokenStore(context, prefsFactory = { prefs })
+
+        (1..200).map { i ->
+            async { if (i % 2 == 0) store.saveToken("token-$i") else store.clear() }
+        }.awaitAll()
+
+        assertEquals(
+            store.tokenFlow.value,
+            prefs.getString("bearer_token", null),
+            "the token flow and the backing prefs must never disagree after interleaved writes"
+        )
     }
 }
