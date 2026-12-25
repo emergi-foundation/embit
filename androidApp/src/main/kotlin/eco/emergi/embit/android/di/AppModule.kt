@@ -7,8 +7,6 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import eco.emergi.embit.android.services.AppStateManager
-import eco.emergi.embit.android.services.LocationBasedGridManager
-import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import org.koin.java.KoinJavaComponent.inject
@@ -34,20 +32,6 @@ object AppModule {
             context = context,
             observeAuthStateUseCase = observeAuthStateUseCase,
             bidirectionalSyncUseCase = bidirectionalSyncUseCase
-        )
-    }
-
-    @Provides
-    @Singleton
-    fun provideLocationBasedGridManager(
-        @ApplicationContext context: Context
-    ): LocationBasedGridManager {
-        // Get Koin dependency
-        val userPreferencesRepository: IUserPreferencesRepository by inject(IUserPreferencesRepository::class.java)
-
-        return LocationBasedGridManager(
-            context = context,
-            userPreferencesRepository = userPreferencesRepository
         )
     }
 }

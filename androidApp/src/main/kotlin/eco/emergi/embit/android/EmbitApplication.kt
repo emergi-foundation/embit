@@ -9,7 +9,6 @@ import eco.emergi.embit.android.analytics.CrashlyticsManager
 import eco.emergi.embit.android.analytics.RemoteConfigManager
 import eco.emergi.embit.android.services.AppStateManager
 import eco.emergi.embit.android.services.BatteryWorkScheduler
-import eco.emergi.embit.android.services.LocationBasedGridManager
 import eco.emergi.embit.android.services.PredictiveChargingWorker
 import eco.emergi.embit.android.di.apiConfigModule
 import eco.emergi.embit.di.platformModule
@@ -48,7 +47,6 @@ import javax.inject.Inject
  *
  * Must instantiate manually (depend on Koin):
  * - AppStateManager (needs ObserveAuthStateUseCase, BidirectionalSyncUseCase)
- * - LocationBasedGridManager (needs IUserPreferencesRepository)
  */
 @HiltAndroidApp
 class EmbitApplication : Application() {
@@ -66,7 +64,6 @@ class EmbitApplication : Application() {
     // Manual initialization required: These classes depend on Koin dependencies
     // NEVER add @Inject to these - it will crash the app at startup!
     private lateinit var appStateManager: AppStateManager
-    private lateinit var locationBasedGridManager: LocationBasedGridManager
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -92,19 +89,14 @@ class EmbitApplication : Application() {
             bidirectionalSyncUseCase = GlobalContext.get().get()
         )
 
-        locationBasedGridManager = LocationBasedGridManager(
-            context = this,
-            userPreferencesRepository = GlobalContext.get().get()
-        )
-
         // Initialize Firebase services
         initializeFirebase()
 
         // Initialize app state manager for automatic sync
         appStateManager.initialize()
 
-        // Note: Grid region detection now happens in LocationPermissionScreen
-        // during onboarding to request location permission from user
+        // Note: Grid region selection now happens in GridRegionPickerScreen during
+        // onboarding; the user picks it directly, with no location permission involved.
 
         // Schedule periodic battery monitoring
         BatteryWorkScheduler.schedulePeriodicMonitoring(this)

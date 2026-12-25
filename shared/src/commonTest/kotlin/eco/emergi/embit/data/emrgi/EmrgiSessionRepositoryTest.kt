@@ -1,0 +1,123 @@
+package eco.emergi.embit.data.emrgi
+
+import eco.emergi.embit.domain.models.AuthState
+import eco.emergi.embit.platform.ApiConfig
+import eco.emergi.embit.platform.DefaultSignedOutSignal
+import eco.emergi.embit.platform.FakeTokenStore
+import eco.emergi.embit.platform.SignedOutSignal
+import eco.emergi.embit.platform.TokenStore
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.fail
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class EmrgiSessionRepositoryTest {
+
+    private val jsonHeaders = headersOf(HttpHeaders.ContentType, listOf(ContentType.Application.Json.toString()))
+
+    private fun buildRepo(
+        engine: HttpClientEngine,
+        tokenStore: TokenStore = FakeTokenStore(),
+        signedOutSignal: SignedOutSignal = DefaultSignedOutSignal()
+    ): Pair<EmrgiSessionRepository, EmrgiApiClient> {
+        val apiClient = EmrgiApiClient(
+            engine = engine,
+            apiConfig = ApiConfig(baseUrl = "https://example.test"),
+            tokenStore = tokenStore,
+            signedOutSignal = signedOutSignal
+        )
+        return EmrgiSessionRepository(apiClient, tokenStore) to apiClient
+    }
+
+    @Test
+    fun `exchange 200 stores the bearer token and returns SignedIn`() = runTest(UnconfinedTestDispatcher()) {
+        val tokenStore = FakeTokenStore()
+        val engine = MockEngine {
+            respond(
+                content = """{"token":"session-abc","expires_at":"2027-01-01T00:00:00Z"}""",
+                status = HttpStatusCode.OK,
+                headers = jsonHeaders
+            )
+        }
+        val (repo, _) = buildRepo(engine, tokenStore)
+
+        val state = repo.exchange(idToken = "firebase-id-token", deviceKey = "device-key-1")
+
+        assertEquals(AuthState.SignedIn, state)
+        assertEquals("session-abc", tokenStore.getToken())
+    }
+
+    @Test
+    fun `exchange 403 returns NotAMember with the join URL and stores no token`() = runTest(UnconfinedTestDispatcher()) {
+        val tokenStore = FakeTokenStore()
+        val engine = MockEngine {
+            respond(
+                content = """{"detail":"not a member yet","join_url":"https://www.emrgi.coop/join"}""",
+                status = HttpStatusCode.Forbidden,
+                headers = jsonHeaders
+            )
+        }
+        val (repo, _) = buildRepo(engine, tokenStore)
+
+        val state = repo.exchange(idToken = "firebase-id-token", deviceKey = "device-key-1")
+
+        assertEquals(AuthState.NotAMember("https://www.emrgi.coop/join"), state)
+        assertNull(tokenStore.getToken())
+    }
+
+    @Test
+    fun `exchange 403 with no join_url in the body falls back to the default join link`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val tokenStore = FakeTokenStore()
+            val engine = MockEngine { respond(content = """{"detail":"not a member"}""", status = HttpStatusCode.Forbidden, headers = jsonHeaders) }
+            val (repo, _) = buildRepo(engine, tokenStore)
+
+            val state = repo.exchange(idToken = "firebase-id-token", deviceKey = "device-key-1")
+
+            assertEquals(AuthState.NotAMember("https://www.emrgi.coop/join"), state)
+            assertNull(tokenStore.getToken())
+        }
+
+    @Test
+    fun `a later 401 clears the stored bearer`() = runTest(UnconfinedTestDispatcher()) {
+        val tokenStore = FakeTokenStore()
+        var requestCount = 0
+        val engine = MockEngine {
+            requestCount += 1
+            if (requestCount == 1) {
+                respond(content = """{"token":"session-abc"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+            } else {
+                respond(content = "", status = HttpStatusCode.Unauthorized)
+            }
+        }
+        val (repo, apiClient) = buildRepo(engine, tokenStore)
+
+        val signedIn = repo.exchange(idToken = "firebase-id-token", deviceKey = "device-key-1")
+        assertEquals(AuthState.SignedIn, signedIn)
+        assertEquals("session-abc", tokenStore.getToken())
+
+        apiClient.get<ExchangeResponse>("/api/v1/me")
+
+        assertNull(tokenStore.getToken(), "a later 401 must clear the emrgi bearer (signed out)")
+    }
+
+    @Test
+    fun `local-only mode makes no HTTP request`() = runTest(UnconfinedTestDispatcher()) {
+        val engine = MockEngine { fail("no HTTP request should be made in local-only mode") }
+
+        // Local-only mode never calls exchange(); merely wiring up the repository (as the app
+        // does at startup regardless of sign-in state) must not touch the network.
+        buildRepo(engine)
+    }
+}

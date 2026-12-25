@@ -1,6 +1,7 @@
 package eco.emergi.embit.di
 
 import eco.emergi.embit.data.emrgi.EmrgiApiClient
+import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.local.EmbitDatabase
 import eco.emergi.embit.data.repositories.BatteryRepositoryImpl
@@ -60,6 +61,13 @@ val sharedModule = module {
         )
     }
 
+    single {
+        EmrgiSessionRepository(
+            apiClient = get(),
+            tokenStore = get()
+        )
+    }
+
     // Use Cases
     factory {
         MonitorBatteryUseCase(
@@ -112,13 +120,13 @@ val sharedModule = module {
     }
 
     factory {
-        SignInUseCase(
+        StartPhoneVerificationUseCase(
             authRepository = get()
         )
     }
 
     factory {
-        SignUpUseCase(
+        ConfirmCodeUseCase(
             authRepository = get()
         )
     }
@@ -131,12 +139,6 @@ val sharedModule = module {
 
     factory {
         GetCurrentUserUseCase(
-            authRepository = get()
-        )
-    }
-
-    factory {
-        SendPasswordResetUseCase(
             authRepository = get()
         )
     }
