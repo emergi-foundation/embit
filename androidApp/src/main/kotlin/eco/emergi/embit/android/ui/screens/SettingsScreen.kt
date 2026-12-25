@@ -975,7 +975,7 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = {
                             // Open privacy policy in browser
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://embit.eco/privacy"))
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.emrgi.coop/privacy"))
                             context.startActivity(intent)
                         },
                         modifier = Modifier.fillMaxWidth()

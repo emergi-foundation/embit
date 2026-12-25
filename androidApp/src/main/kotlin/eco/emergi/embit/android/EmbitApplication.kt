@@ -11,6 +11,7 @@ import eco.emergi.embit.android.services.AppStateManager
 import eco.emergi.embit.android.services.BatteryWorkScheduler
 import eco.emergi.embit.android.services.LocationBasedGridManager
 import eco.emergi.embit.android.services.PredictiveChargingWorker
+import eco.emergi.embit.android.di.apiConfigModule
 import eco.emergi.embit.di.platformModule
 import eco.emergi.embit.di.sharedModule
 import eco.emergi.embit.domain.models.AuthState
@@ -78,7 +79,8 @@ class EmbitApplication : Application() {
             androidContext(this@EmbitApplication)
             modules(
                 sharedModule,
-                platformModule()
+                platformModule(),
+                apiConfigModule
             )
         }
 

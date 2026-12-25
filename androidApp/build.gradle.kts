@@ -25,6 +25,15 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+// Load local.properties for the per-developer dev API base URL override (e.g. the Android
+// emulator's host loopback, 10.0.2.2, instead of the real dev.emrgi.coop). Never committed.
+val localProperties = Properties()
+val localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+    localProperties.load(FileInputStream(localPropertiesFile))
+}
+val devApiBaseUrl = localProperties.getProperty("embit.apiBaseUrl") ?: "https://dev.emrgi.coop"
+
 android {
     namespace = "eco.emergi.embit.android"
     compileSdk = 35
@@ -79,21 +88,21 @@ android {
             versionNameSuffix = "-dev"
             buildConfigField("String", "ENVIRONMENT", "\"development\"")
             buildConfigField("boolean", "ENABLE_LOGGING", "true")
-            buildConfigField("String", "API_BASE_URL", "\"https://dev-api.embit.eco\"")
+            buildConfigField("String", "API_BASE_URL", "\"$devApiBaseUrl\"")
         }
         create("staging") {
             dimension = "environment"
             versionNameSuffix = "-staging"
             buildConfigField("String", "ENVIRONMENT", "\"staging\"")
             buildConfigField("boolean", "ENABLE_LOGGING", "true")
-            buildConfigField("String", "API_BASE_URL", "\"https://staging-api.embit.eco\"")
+            buildConfigField("String", "API_BASE_URL", "\"https://staging.emrgi.coop\"")
         }
         create("production") {
             dimension = "environment"
             // No suffix for production
             buildConfigField("String", "ENVIRONMENT", "\"production\"")
             buildConfigField("boolean", "ENABLE_LOGGING", "false")
-            buildConfigField("String", "API_BASE_URL", "\"https://api.embit.eco\"")
+            buildConfigField("String", "API_BASE_URL", "\"https://www.emrgi.coop\"")
         }
     }
 

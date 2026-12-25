@@ -30,8 +30,9 @@ keystore.properties
 build/
 .kotlin/
 
-# Ralph loop state (claude-orchestration@embit) — never commit
-data/
+# Ralph loop state (claude-orchestration@embit) — never commit. Anchored to the repo root:
+# unanchored "data/" also matched source packages named eco.emergi.embit.data.*.
+/data/
 .venv/
 __pycache__/
 *.pyc
