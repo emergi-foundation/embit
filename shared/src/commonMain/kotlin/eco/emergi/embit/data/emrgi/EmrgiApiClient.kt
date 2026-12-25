@@ -26,6 +26,8 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 
 /**
@@ -41,6 +43,7 @@ class EmrgiApiClient(
     @PublishedApi internal val signedOutSignal: SignedOutSignal
 ) {
     private var lastSyncedToken: String? = tokenStore.tokenFlow.value
+    private val syncMutex = Mutex()
 
     val httpClient: HttpClient = HttpClient(engine) {
         expectSuccess = false
@@ -50,6 +53,10 @@ class EmrgiApiClient(
         install(Auth) {
             bearer {
                 loadTokens { tokenStore.getToken()?.let { BearerTokens(it, it) } }
+                // All requests target the emrgi backend (see defaultRequest below), so the
+                // Authorization header is always sent preemptively instead of waiting for a
+                // 401 challenge, saving a round trip on every authenticated call.
+                sendWithoutRequest { true }
             }
         }
         defaultRequest {
@@ -121,9 +128,11 @@ class EmrgiApiClient(
      * Ktor's bearer provider caches the token loaded by `loadTokens` until [BearerAuthProvider.clearToken]
      * is called. [TokenStore] changes are detected here (on the calling coroutine, right before
      * the request is sent) rather than via a background collector, so there is no race between a
-     * save/clear and the next request picking up the new value.
+     * save/clear and the next request picking up the new value. Guarded by [syncMutex] so two
+     * concurrent requests straddling a token change always agree on [lastSyncedToken] and never
+     * leave the bearer cache holding a token that is no longer current.
      */
-    fun syncBearerCacheWithTokenStore() {
+    suspend fun syncBearerCacheWithTokenStore() = syncMutex.withLock {
         val current = tokenStore.tokenFlow.value
         if (current != lastSyncedToken) {
             httpClient.authProviders.filterIsInstance<BearerAuthProvider>().forEach { it.clearToken() }

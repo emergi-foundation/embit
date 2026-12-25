@@ -61,6 +61,24 @@ class EmrgiApiClientTest {
     }
 
     @Test
+    fun `the first request already carries the Authorization header, with no 401 challenge round trip`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var requestCount = 0
+            var capturedAuthHeader: String? = "unset"
+            val engine = MockEngine { request ->
+                requestCount += 1
+                capturedAuthHeader = request.headers[HttpHeaders.Authorization]
+                respond(content = """{"ok":true}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+            }
+            val client = buildClient(engine, FakeTokenStore(initialToken = "abc123"))
+
+            client.get<Ping>("/me")
+
+            assertEquals(1, requestCount, "expected a single preemptive request, not a 401-challenge retry")
+            assertEquals("Bearer abc123", capturedAuthHeader)
+        }
+
+    @Test
     fun `401 clears the token and fires the signed-out signal`() = runTest {
         // The MockEngine request/response dance hops onto a real background dispatcher
         // (it is not virtual-time-controlled), so the signal is observed via a Deferred
