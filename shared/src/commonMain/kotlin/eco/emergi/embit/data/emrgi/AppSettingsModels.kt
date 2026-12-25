@@ -2,7 +2,9 @@ package eco.emergi.embit.data.emrgi
 
 import eco.emergi.embit.domain.models.AnalyticsConsent
 import eco.emergi.embit.domain.models.EnergyProductType
+import eco.emergi.embit.domain.models.EventPriority
 import eco.emergi.embit.domain.models.ParticipationSettings
+import eco.emergi.embit.domain.models.SyncInterval
 import eco.emergi.embit.domain.models.SyncSettings
 import eco.emergi.embit.domain.models.UserPreferences
 import kotlinx.serialization.SerialName
@@ -63,31 +65,217 @@ internal data class AppSettingsWire(
 internal enum class SettingsKey { SYNC, PREFERENCES, VPP, ANALYTICS_CONSENT }
 
 /**
- * Locally-changed keys not yet confirmed persisted to the server. Deliberately its own type
- * (rather than reusing [AppSettingsWire] with "changed" flags) so a local-only or offline edit
- * can never be mistaken for - or promoted into - a last-seen server document.
+ * Per-field overrides for the `sync` key: only fields that differ from the baseline they were
+ * edited against are non-null, so a field untouched by this device is never clobbered by a
+ * stale snapshot of the rest of the section (see [EmrgiAppSettingsRepository]).
+ */
+@Serializable
+internal data class SyncPatch(
+    val autoSyncEnabled: Boolean? = null,
+    val syncOnWifiOnly: Boolean? = null,
+    val syncInterval: SyncInterval? = null,
+    val maxBatchSize: Int? = null
+) {
+    fun isEmpty(): Boolean = autoSyncEnabled == null && syncOnWifiOnly == null &&
+        syncInterval == null && maxBatchSize == null
+}
+
+internal fun SyncSettings.diff(baseline: SyncSettings): SyncPatch = SyncPatch(
+    autoSyncEnabled = autoSyncEnabled.takeIf { it != baseline.autoSyncEnabled },
+    syncOnWifiOnly = syncOnWifiOnly.takeIf { it != baseline.syncOnWifiOnly },
+    syncInterval = syncInterval.takeIf { it != baseline.syncInterval },
+    maxBatchSize = maxBatchSize.takeIf { it != baseline.maxBatchSize }
+)
+
+internal fun SyncSettings.applyPatch(patch: SyncPatch?): SyncSettings {
+    if (patch == null) return this
+    return copy(
+        autoSyncEnabled = patch.autoSyncEnabled ?: autoSyncEnabled,
+        syncOnWifiOnly = patch.syncOnWifiOnly ?: syncOnWifiOnly,
+        syncInterval = patch.syncInterval ?: syncInterval,
+        maxBatchSize = patch.maxBatchSize ?: maxBatchSize
+    )
+}
+
+/** [newer]'s fields win; a field [newer] leaves untouched keeps [older]'s value. */
+internal fun mergePatch(older: SyncPatch?, newer: SyncPatch): SyncPatch =
+    if (older == null) newer else SyncPatch(
+        autoSyncEnabled = newer.autoSyncEnabled ?: older.autoSyncEnabled,
+        syncOnWifiOnly = newer.syncOnWifiOnly ?: older.syncOnWifiOnly,
+        syncInterval = newer.syncInterval ?: older.syncInterval,
+        maxBatchSize = newer.maxBatchSize ?: older.maxBatchSize
+    )
+
+/** Per-field overrides for the `preferences` key; see [SyncPatch]. */
+@Serializable
+internal data class PreferencesPatch(
+    val location: String? = null,
+    val energyProductType: EnergyProductType? = null,
+    val notificationsEnabled: Boolean? = null,
+    val optimalChargingEnabled: Boolean? = null,
+    val vppParticipationEnabled: Boolean? = null,
+    val theme: String? = null,
+    val highContrastMode: Boolean? = null
+)
+
+internal fun UserPreferencesWire.diff(baseline: UserPreferencesWire): PreferencesPatch = PreferencesPatch(
+    location = location.takeIf { it != baseline.location },
+    energyProductType = energyProductType.takeIf { it != baseline.energyProductType },
+    notificationsEnabled = notificationsEnabled.takeIf { it != baseline.notificationsEnabled },
+    optimalChargingEnabled = optimalChargingEnabled.takeIf { it != baseline.optimalChargingEnabled },
+    vppParticipationEnabled = vppParticipationEnabled.takeIf { it != baseline.vppParticipationEnabled },
+    theme = theme.takeIf { it != baseline.theme },
+    highContrastMode = highContrastMode.takeIf { it != baseline.highContrastMode }
+)
+
+internal fun UserPreferencesWire.applyPatch(patch: PreferencesPatch?): UserPreferencesWire {
+    if (patch == null) return this
+    return copy(
+        location = patch.location ?: location,
+        energyProductType = patch.energyProductType ?: energyProductType,
+        notificationsEnabled = patch.notificationsEnabled ?: notificationsEnabled,
+        optimalChargingEnabled = patch.optimalChargingEnabled ?: optimalChargingEnabled,
+        vppParticipationEnabled = patch.vppParticipationEnabled ?: vppParticipationEnabled,
+        theme = patch.theme ?: theme,
+        highContrastMode = patch.highContrastMode ?: highContrastMode
+    )
+}
+
+internal fun mergePatch(older: PreferencesPatch?, newer: PreferencesPatch): PreferencesPatch =
+    if (older == null) newer else PreferencesPatch(
+        location = newer.location ?: older.location,
+        energyProductType = newer.energyProductType ?: older.energyProductType,
+        notificationsEnabled = newer.notificationsEnabled ?: older.notificationsEnabled,
+        optimalChargingEnabled = newer.optimalChargingEnabled ?: older.optimalChargingEnabled,
+        vppParticipationEnabled = newer.vppParticipationEnabled ?: older.vppParticipationEnabled,
+        theme = newer.theme ?: older.theme,
+        highContrastMode = newer.highContrastMode ?: older.highContrastMode
+    )
+
+/** Per-field overrides for the `vpp` key; see [SyncPatch]. */
+@Serializable
+internal data class VppPatch(
+    val enabled: Boolean? = null,
+    val minimumPriority: EventPriority? = null,
+    val allowBatterySaver: Boolean? = null,
+    val allowBackgroundSync: Boolean? = null,
+    val allowNetworkControl: Boolean? = null,
+    val maxDurationMinutes: Int? = null
+)
+
+internal fun ParticipationSettings.diff(baseline: ParticipationSettings): VppPatch = VppPatch(
+    enabled = enabled.takeIf { it != baseline.enabled },
+    minimumPriority = minimumPriority.takeIf { it != baseline.minimumPriority },
+    allowBatterySaver = allowBatterySaver.takeIf { it != baseline.allowBatterySaver },
+    allowBackgroundSync = allowBackgroundSync.takeIf { it != baseline.allowBackgroundSync },
+    allowNetworkControl = allowNetworkControl.takeIf { it != baseline.allowNetworkControl },
+    maxDurationMinutes = maxDurationMinutes.takeIf { it != baseline.maxDurationMinutes }
+)
+
+internal fun ParticipationSettings.applyPatch(patch: VppPatch?): ParticipationSettings {
+    if (patch == null) return this
+    return copy(
+        enabled = patch.enabled ?: enabled,
+        minimumPriority = patch.minimumPriority ?: minimumPriority,
+        allowBatterySaver = patch.allowBatterySaver ?: allowBatterySaver,
+        allowBackgroundSync = patch.allowBackgroundSync ?: allowBackgroundSync,
+        allowNetworkControl = patch.allowNetworkControl ?: allowNetworkControl,
+        maxDurationMinutes = patch.maxDurationMinutes ?: maxDurationMinutes
+    )
+}
+
+internal fun mergePatch(older: VppPatch?, newer: VppPatch): VppPatch =
+    if (older == null) newer else VppPatch(
+        enabled = newer.enabled ?: older.enabled,
+        minimumPriority = newer.minimumPriority ?: older.minimumPriority,
+        allowBatterySaver = newer.allowBatterySaver ?: older.allowBatterySaver,
+        allowBackgroundSync = newer.allowBackgroundSync ?: older.allowBackgroundSync,
+        allowNetworkControl = newer.allowNetworkControl ?: older.allowNetworkControl,
+        maxDurationMinutes = newer.maxDurationMinutes ?: older.maxDurationMinutes
+    )
+
+/** Per-field overrides for the `analytics_consent` key; see [SyncPatch]. */
+@Serializable
+internal data class AnalyticsConsentPatch(
+    val analyticsEnabled: Boolean? = null,
+    val crashlyticsEnabled: Boolean? = null,
+    val anonymousDataSharingEnabled: Boolean? = null,
+    val personalizedRecommendationsEnabled: Boolean? = null,
+    val consentTimestamp: Long? = null,
+    val consentVersion: String? = null
+)
+
+internal fun AnalyticsConsent.diff(baseline: AnalyticsConsent): AnalyticsConsentPatch = AnalyticsConsentPatch(
+    analyticsEnabled = analyticsEnabled.takeIf { it != baseline.analyticsEnabled },
+    crashlyticsEnabled = crashlyticsEnabled.takeIf { it != baseline.crashlyticsEnabled },
+    anonymousDataSharingEnabled = anonymousDataSharingEnabled.takeIf { it != baseline.anonymousDataSharingEnabled },
+    personalizedRecommendationsEnabled =
+        personalizedRecommendationsEnabled.takeIf { it != baseline.personalizedRecommendationsEnabled },
+    consentTimestamp = consentTimestamp.takeIf { it != baseline.consentTimestamp },
+    consentVersion = consentVersion.takeIf { it != baseline.consentVersion }
+)
+
+internal fun AnalyticsConsent.applyPatch(patch: AnalyticsConsentPatch?): AnalyticsConsent {
+    if (patch == null) return this
+    return copy(
+        analyticsEnabled = patch.analyticsEnabled ?: analyticsEnabled,
+        crashlyticsEnabled = patch.crashlyticsEnabled ?: crashlyticsEnabled,
+        anonymousDataSharingEnabled = patch.anonymousDataSharingEnabled ?: anonymousDataSharingEnabled,
+        personalizedRecommendationsEnabled =
+            patch.personalizedRecommendationsEnabled ?: personalizedRecommendationsEnabled,
+        consentTimestamp = patch.consentTimestamp ?: consentTimestamp,
+        consentVersion = patch.consentVersion ?: consentVersion
+    )
+}
+
+internal fun mergePatch(older: AnalyticsConsentPatch?, newer: AnalyticsConsentPatch): AnalyticsConsentPatch =
+    if (older == null) newer else AnalyticsConsentPatch(
+        analyticsEnabled = newer.analyticsEnabled ?: older.analyticsEnabled,
+        crashlyticsEnabled = newer.crashlyticsEnabled ?: older.crashlyticsEnabled,
+        anonymousDataSharingEnabled = newer.anonymousDataSharingEnabled ?: older.anonymousDataSharingEnabled,
+        personalizedRecommendationsEnabled =
+            newer.personalizedRecommendationsEnabled ?: older.personalizedRecommendationsEnabled,
+        consentTimestamp = newer.consentTimestamp ?: older.consentTimestamp,
+        consentVersion = newer.consentVersion ?: older.consentVersion
+    )
+
+/**
+ * Locally-changed fields not yet confirmed persisted to the server, tracked per field (not as
+ * whole section snapshots) so that merging a dirty edit onto a server document - whether a fresh
+ * baseline fetch or a refetch after a 409 - only overrides the fields this device actually
+ * changed and never clobbers a field another device changed in the same section (card EMBIT-A5).
+ * Deliberately its own type (rather than reusing [AppSettingsWire]) so a local-only or offline
+ * edit can never be mistaken for - or promoted into - a last-seen server document.
  */
 @Serializable
 internal data class DirtyEdits(
     val keys: Set<SettingsKey> = emptySet(),
-    val sync: SyncSettings? = null,
-    val preferences: UserPreferencesWire? = null,
-    val vpp: ParticipationSettings? = null,
-    val analyticsConsent: AnalyticsConsent? = null
+    val sync: SyncPatch? = null,
+    val preferences: PreferencesPatch? = null,
+    val vpp: VppPatch? = null,
+    val analyticsConsent: AnalyticsConsentPatch? = null
 ) {
-    /** Records [doc]'s current value for [key] as the locally-dirty value for that key. */
-    fun with(key: SettingsKey, doc: AppSettingsWire): DirtyEdits = when (key) {
-        SettingsKey.SYNC -> copy(keys = keys + key, sync = doc.sync)
-        SettingsKey.PREFERENCES -> copy(keys = keys + key, preferences = doc.preferences)
-        SettingsKey.VPP -> copy(keys = keys + key, vpp = doc.vpp)
-        SettingsKey.ANALYTICS_CONSENT -> copy(keys = keys + key, analyticsConsent = doc.analyticsConsent)
+    /**
+     * Records the per-field delta between [baseline] and [mutated] for [key], merged on top of
+     * any already-dirty fields for that key (a later edit's fields win; earlier dirty fields the
+     * later edit didn't touch are preserved).
+     */
+    fun with(key: SettingsKey, baseline: AppSettingsWire, mutated: AppSettingsWire): DirtyEdits = when (key) {
+        SettingsKey.SYNC ->
+            copy(keys = keys + key, sync = mergePatch(sync, mutated.sync.diff(baseline.sync)))
+        SettingsKey.PREFERENCES ->
+            copy(keys = keys + key, preferences = mergePatch(preferences, mutated.preferences.diff(baseline.preferences)))
+        SettingsKey.VPP ->
+            copy(keys = keys + key, vpp = mergePatch(vpp, mutated.vpp.diff(baseline.vpp)))
+        SettingsKey.ANALYTICS_CONSENT ->
+            copy(keys = keys + key, analyticsConsent = mergePatch(analyticsConsent, mutated.analyticsConsent.diff(baseline.analyticsConsent)))
     }
 }
 
-/** Applies [dirty]'s overrides onto [server]; server wins for any key not present in [dirty]. */
+/** Applies [dirty]'s per-field overrides onto [server]; server wins for any untouched field. */
 internal fun mergeServerWithDirty(server: AppSettingsWire, dirty: DirtyEdits): AppSettingsWire = server.copy(
-    sync = dirty.sync ?: server.sync,
-    preferences = dirty.preferences ?: server.preferences,
-    vpp = dirty.vpp ?: server.vpp,
-    analyticsConsent = dirty.analyticsConsent ?: server.analyticsConsent
+    sync = server.sync.applyPatch(dirty.sync),
+    preferences = server.preferences.applyPatch(dirty.preferences),
+    vpp = server.vpp.applyPatch(dirty.vpp),
+    analyticsConsent = server.analyticsConsent.applyPatch(dirty.analyticsConsent)
 )

@@ -3,6 +3,7 @@ package eco.emergi.embit.android.services
 import android.content.Context
 import eco.emergi.embit.domain.models.SyncInterval
 import eco.emergi.embit.domain.models.SyncSettings
+import eco.emergi.embit.domain.repositories.IAppSettingsRepository
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
@@ -45,6 +46,7 @@ class AppStateManagerTest {
     private lateinit var tokenStore: TokenStore
     private lateinit var bidirectionalSyncUseCase: BidirectionalSyncUseCase
     private lateinit var getSyncSettingsUseCase: GetSyncSettingsUseCase
+    private lateinit var appSettingsRepository: IAppSettingsRepository
     private lateinit var appStateManager: AppStateManager
     private val scheduledDataSyncContexts = mutableListOf<Context>()
     private val scheduledDataSyncSettings = mutableListOf<SyncSettings>()
@@ -58,15 +60,18 @@ class AppStateManagerTest {
         }
         bidirectionalSyncUseCase = mockk()
         getSyncSettingsUseCase = mockk()
+        appSettingsRepository = mockk()
         scheduledDataSyncContexts.clear()
         scheduledDataSyncSettings.clear()
         coEvery { getSyncSettingsUseCase() } returns Result.success(SyncSettings())
+        coEvery { appSettingsRepository.retryPendingWrites() } returns Result.success(Unit)
 
         appStateManager = AppStateManager(
             context = context,
             tokenStore = tokenStore,
             bidirectionalSyncUseCase = bidirectionalSyncUseCase,
             getSyncSettingsUseCase = getSyncSettingsUseCase,
+            appSettingsRepository = appSettingsRepository,
             dispatcher = testDispatcher,
             scheduleDataSync = { ctx, settings ->
                 scheduledDataSyncContexts.add(ctx)
@@ -207,6 +212,36 @@ class AppStateManagerTest {
         coVerify(exactly = 2) {
             bidirectionalSyncUseCase(any(), any(), any(), any())
         }
+    }
+
+    // ------------------------------------------------------------ Pending settings writes (A5)
+
+    @Test
+    fun `test retryPendingWrites runs on emrgi sign-in before the first automatic sync`() =
+        runTest(testDispatcher) {
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+            appStateManager.initialize()
+            tokenFlow.value = "emrgi-bearer-token"
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            coVerifyOrder {
+                appSettingsRepository.retryPendingWrites()
+                bidirectionalSyncUseCase(any(), any(), any(), any())
+            }
+        }
+
+    @Test
+    fun `test retryPendingWrites is not repeated when the bearer is refreshed`() = runTest(testDispatcher) {
+        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+        appStateManager.initialize()
+        tokenFlow.value = "emrgi-bearer-token"
+        testDispatcher.scheduler.advanceUntilIdle()
+        tokenFlow.value = "refreshed-emrgi-bearer-token"
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { appSettingsRepository.retryPendingWrites() }
     }
 
     // ------------------------------------------------------------ DataSyncWorker scheduling (A4)

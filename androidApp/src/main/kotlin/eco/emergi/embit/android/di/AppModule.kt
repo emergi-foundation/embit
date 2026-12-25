@@ -7,6 +7,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import eco.emergi.embit.android.services.AppStateManager
+import eco.emergi.embit.domain.repositories.IAppSettingsRepository
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.platform.TokenStore
@@ -29,12 +30,14 @@ object AppModule {
         val tokenStore: TokenStore by inject(TokenStore::class.java)
         val bidirectionalSyncUseCase: BidirectionalSyncUseCase by inject(BidirectionalSyncUseCase::class.java)
         val getSyncSettingsUseCase: GetSyncSettingsUseCase by inject(GetSyncSettingsUseCase::class.java)
+        val appSettingsRepository: IAppSettingsRepository by inject(IAppSettingsRepository::class.java)
 
         return AppStateManager(
             context = context,
             tokenStore = tokenStore,
             bidirectionalSyncUseCase = bidirectionalSyncUseCase,
-            getSyncSettingsUseCase = getSyncSettingsUseCase
+            getSyncSettingsUseCase = getSyncSettingsUseCase,
+            appSettingsRepository = appSettingsRepository
         )
     }
 }

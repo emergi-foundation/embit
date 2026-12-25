@@ -198,7 +198,7 @@ class EmrgiAppSettingsRepository(
             loadIfNeededLocked()
             val base = mergeServerWithDirty(serverDocCache ?: AppSettingsWire(), dirtyCache)
             val mutated = mutate(base)
-            dirtyCache = dirtyCache.with(key, mutated)
+            dirtyCache = dirtyCache.with(key, base, mutated)
             generation += 1
             persistDirty(dirtyCache)
             visibleFlow.value = mergeServerWithDirty(serverDocCache ?: AppSettingsWire(), dirtyCache)

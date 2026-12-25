@@ -288,6 +288,10 @@ class EmrgiAppSettingsRepositoryTest {
             }
         }
         val repository = buildRepository(engine, dispatcher = StandardTestDispatcher(testScheduler))
+        // Warms the cache (and visibleFlow) with the server's value *before* the collector below
+        // starts, so its first emission can never race the warm-up fetch itself - it is guaranteed
+        // to see "ERCOT" the instant it subscribes, exactly like a real cold `observeView()` start.
+        repository.getUserPreferences()
         val emissions = mutableListOf<UserPreferences>()
         val job = launch { repository.observeUserPreferences().collect { emissions.add(it) } }
         advanceUntilIdle()
@@ -369,6 +373,99 @@ class EmrgiAppSettingsRepositoryTest {
 
         assertEquals(1, putCount)
     }
+
+    // --- Dirty edits are tracked per field, not as whole section snapshots --------------------------
+
+    @Test
+    fun `a local-only theme edit merges with the server's other preference fields on sign-in`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var serverState = AppSettingsWire(
+                preferences = UserPreferencesWire(location = "CAISO", notificationsEnabled = false),
+                updatedAt = 7
+            )
+            var putCount = 0
+            val tokenStore = FakeTokenStore(initialToken = null)
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> respond(encode(serverState), HttpStatusCode.OK, jsonHeaders)
+                    HttpMethod.Put -> {
+                        putCount++
+                        val body = decodeBody(request)
+                        assertEquals("CAISO", body.preferences.location, "server's untouched location survives")
+                        assertEquals("dark", body.preferences.theme, "this device's local-only theme edit is included")
+                        assertFalse(body.preferences.notificationsEnabled, "server's untouched notifications setting survives")
+                        serverState = body.copy(updatedAt = serverState.updatedAt + 1)
+                        respond(encode(serverState), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine, tokenStore = tokenStore)
+
+            // Fresh install, before ever signing in: a local-only edit touches only `theme`.
+            repository.updateTheme("dark")
+
+            tokenStore.saveToken("token") // sign in: baseline fetch reveals the server's real document
+            repository.retryPendingWrites()
+
+            assertEquals(1, putCount)
+            assertEquals("CAISO", repository.getUserPreferences().getOrNull()!!.location)
+            assertEquals("dark", repository.getUserPreferences().getOrNull()!!.theme)
+        }
+
+    @Test
+    fun `a 409 within the same section merges per field, keeping both devices changes`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val initialDoc = AppSettingsWire(
+                preferences = UserPreferencesWire(theme = "system", notificationsEnabled = true),
+                updatedAt = 1
+            )
+            // The other device changed `notificationsEnabled`; this device (below) changes `theme` -
+            // both are fields of the same `preferences` section.
+            val serverAfterOtherDeviceEdit = initialDoc.copy(
+                preferences = initialDoc.preferences.copy(notificationsEnabled = false),
+                updatedAt = 2
+            )
+            var serverState = initialDoc
+            var putCount = 0
+            var getCount = 0
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> {
+                        getCount++
+                        respond(encode(serverState), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    HttpMethod.Put -> {
+                        putCount++
+                        val body = decodeBody(request)
+                        if (putCount == 1) {
+                            // Simulate the other device's commit landing right as our (stale) PUT arrives.
+                            serverState = serverAfterOtherDeviceEdit
+                            respond("conflict", HttpStatusCode.Conflict)
+                        } else {
+                            assertEquals(2L, body.updatedAt)
+                            assertFalse(body.preferences.notificationsEnabled, "other device's field survives")
+                            assertEquals("dark", body.preferences.theme, "this device's own field survives")
+                            serverState = body.copy(updatedAt = 3)
+                            respond(encode(serverState), HttpStatusCode.OK, jsonHeaders)
+                        }
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine)
+
+            repository.getUserPreferences() // warms the cache with initialDoc (updatedAt = 1)
+            repository.updateTheme("dark")
+
+            assertEquals(2, putCount, "one conflicting PUT, one successful retry - no second 409")
+            // The warm-up GET; updateTheme's own internal read-then-mutate (it must read the
+            // current preferences before changing just `theme`) kicks off its own background
+            // refresh; and the refetch after the 409 - three in total.
+            assertEquals(3, getCount)
+            assertFalse(repository.getUserPreferences().getOrNull()!!.notificationsEnabled)
+            assertEquals("dark", repository.getUserPreferences().getOrNull()!!.theme)
+        }
 
     // --- Race: a slow background refresh must not clobber a newer local edit ------------------------
 
