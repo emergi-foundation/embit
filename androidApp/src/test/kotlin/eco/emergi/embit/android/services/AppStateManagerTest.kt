@@ -18,6 +18,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * Unit tests for AppStateManager
@@ -41,18 +42,21 @@ class AppStateManagerTest {
     private lateinit var observeAuthStateUseCase: ObserveAuthStateUseCase
     private lateinit var bidirectionalSyncUseCase: BidirectionalSyncUseCase
     private lateinit var appStateManager: AppStateManager
+    private val scheduledDataSyncContexts = mutableListOf<Context>()
 
     @Before
     fun setup() {
         context = mockk(relaxed = true)
         observeAuthStateUseCase = mockk()
         bidirectionalSyncUseCase = mockk()
+        scheduledDataSyncContexts.clear()
 
         appStateManager = AppStateManager(
             context = context,
             observeAuthStateUseCase = observeAuthStateUseCase,
             bidirectionalSyncUseCase = bidirectionalSyncUseCase,
-            dispatcher = testDispatcher
+            dispatcher = testDispatcher,
+            scheduleDataSync = { ctx -> scheduledDataSyncContexts.add(ctx) }
         )
     }
 
@@ -99,6 +103,72 @@ class AppStateManagerTest {
                 syncDirection = BidirectionalSyncUseCase.SyncDirection.BOTH
             )
         }
+    }
+
+    @Test
+    fun `test DataSyncWorker is scheduled when AuthState becomes signed in`() = runTest(testDispatcher) {
+        // Given: User becomes authenticated (signed in)
+        val user = User(
+            uid = "test-user-123",
+            email = "test@example.com",
+            displayName = "Test User",
+            photoUrl = null
+        )
+        val authState = AuthState.Authenticated(user)
+
+        coEvery { observeAuthStateUseCase() } returns flowOf(authState)
+        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns
+                BidirectionalSyncUseCase.BidirectionalSyncResult.Success(
+                    uploadedCount = 0,
+                    importedCount = 0,
+                    conflictsResolved = 0,
+                    skippedCount = 0,
+                    duration = 0,
+                    uploadResult = null,
+                    importResult = null
+                )
+
+        // When: AppStateManager is initialized and observes the sign-in
+        appStateManager.initialize()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Then: The periodic DataSyncWorker is scheduled exactly once, with the app context
+        assertEquals(1, scheduledDataSyncContexts.size)
+        assertEquals(context, scheduledDataSyncContexts.single())
+    }
+
+    @Test
+    fun `test DataSyncWorker scheduling is not repeated for a second sign-in in the same session`() =
+        runTest(testDispatcher) {
+            val user = User(uid = "test-user-123", email = "test@example.com", displayName = "Test User", photoUrl = null)
+            val authState = AuthState.Authenticated(user)
+
+            coEvery { observeAuthStateUseCase() } returns flowOf(authState, authState)
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns
+                    BidirectionalSyncUseCase.BidirectionalSyncResult.Success(
+                        uploadedCount = 0,
+                        importedCount = 0,
+                        conflictsResolved = 0,
+                        skippedCount = 0,
+                        duration = 0,
+                        uploadResult = null,
+                        importResult = null
+                    )
+
+            appStateManager.initialize()
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(1, scheduledDataSyncContexts.size)
+        }
+
+    @Test
+    fun `test DataSyncWorker is not scheduled when the user is unauthenticated`() = runTest(testDispatcher) {
+        coEvery { observeAuthStateUseCase() } returns flowOf(AuthState.Unauthenticated)
+
+        appStateManager.initialize()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(scheduledDataSyncContexts.isEmpty())
     }
 
     @Test

@@ -32,12 +32,17 @@ import kotlinx.coroutines.launch
  * [dispatcher] defaults to [Dispatchers.IO] in production; tests pass a [kotlinx.coroutines.test.TestDispatcher]
  * so the background sync launched from [initialize] can be driven deterministically with advanceUntilIdle()
  * instead of racing a real dispatcher against a wall-clock delay.
+ *
+ * [scheduleDataSync] defaults to [DataSyncScheduler.schedulePeriodicSync], enqueuing the periodic
+ * [DataSyncWorker] as soon as the user signs in - not only from the Settings auto-sync toggle. It is a
+ * seam (rather than a direct call) so tests can verify the enqueue without driving real WorkManager.
  */
 class AppStateManager(
     private val context: Context,
     private val observeAuthStateUseCase: ObserveAuthStateUseCase,
     private val bidirectionalSyncUseCase: BidirectionalSyncUseCase,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val scheduleDataSync: (Context) -> Unit = { ctx -> DataSyncScheduler.schedulePeriodicSync(ctx) }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val TAG = "AppStateManager"
@@ -79,6 +84,7 @@ class AppStateManager(
         // Only run initial sync once per app session
         if (!hasInitializedSync) {
             hasInitializedSync = true
+            scheduleDataSync(context)
             triggerAutomaticSync()
         }
     }

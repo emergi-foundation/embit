@@ -159,7 +159,7 @@ private fun SyncableBatteryReading.toBatteryReading(): BatteryReading {
         amperageMicroamps = this.amperageMicroamps,
         temperatureCelsius = this.temperatureCelsius,
         batteryPercentage = this.batteryPercentage,
-        batteryState = parseBatteryState(this.batteryStateType),
+        batteryState = parseBatteryState(this.batteryStateType, this.chargingType),
         clientUuid = this.clientUuid
     )
 }
@@ -167,9 +167,11 @@ private fun SyncableBatteryReading.toBatteryReading(): BatteryReading {
 /**
  * Parse battery state from string type
  */
-private fun parseBatteryState(stateType: String): BatteryState {
+private fun parseBatteryState(stateType: String, chargingType: String?): BatteryState {
     return when (stateType.lowercase()) {
-        "charging" -> BatteryState.Charging(ChargingType.UNKNOWN)
+        "charging" -> BatteryState.Charging(
+            chargingType?.let { runCatching { ChargingType.valueOf(it) }.getOrNull() } ?: ChargingType.UNKNOWN
+        )
         "discharging" -> BatteryState.Discharging
         "full" -> BatteryState.Full
         "not_charging", "notcharging" -> BatteryState.NotCharging
