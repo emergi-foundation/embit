@@ -5,13 +5,13 @@ import eco.emergi.embit.domain.models.UserPreferences
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Repository interface for user preferences stored in Firestore.
+ * Repository interface for user preferences.
  * Handles persisting and retrieving user-specific settings tied to their account.
  */
 interface IUserPreferencesRepository {
     /**
      * Get user preferences for the current authenticated user
-     * Returns default preferences if none exist in Firestore
+     * Returns default preferences if none exist remotely
      *
      * @return Result containing user preferences or error
      */
@@ -19,14 +19,14 @@ interface IUserPreferencesRepository {
 
     /**
      * Observe user preferences changes as a Flow
-     * Emits updates whenever preferences are modified in Firestore
+     * Emits updates whenever preferences are modified
      *
      * @return Flow of user preferences
      */
     fun observeUserPreferences(): Flow<UserPreferences>
 
     /**
-     * Save/update user preferences to Firestore
+     * Save/update user preferences
      *
      * @param preferences User preferences to save
      * @return Result indicating success or failure
