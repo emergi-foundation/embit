@@ -86,7 +86,8 @@ class SyncBatteryDataUseCase(
             deviceModel = Build.MODEL ?: UNKNOWN_DEVICE_MODEL,
             osVersion = "Android ${Build.VERSION.RELEASE}",
             appVersion = getAppVersion(),
-            lastActiveTimestamp = System.currentTimeMillis()
+            lastActiveTimestamp = System.currentTimeMillis(),
+            manufacturer = Build.MANUFACTURER ?: UNKNOWN_DEVICE_MODEL
         )
 
         syncRepository.registerDevice(deviceInfo)

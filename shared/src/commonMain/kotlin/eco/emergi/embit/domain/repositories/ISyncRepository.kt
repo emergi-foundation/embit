@@ -38,12 +38,17 @@ interface ISyncRepository {
      * @param startTimestamp Start of time range (inclusive)
      * @param endTimestamp End of time range (inclusive)
      * @param limit Maximum number of readings to fetch
+     * @param onPageFetched Called with each page as it is fetched, before advancing the restore
+     * cursor past that page. A failure result (including one from a failing local insert inside
+     * the callback) stops paging immediately and leaves the persisted cursor at the last page
+     * for which this callback succeeded, so the next restore run re-fetches from there.
      * @return List of syncable battery readings
      */
     suspend fun fetchBatteryReadings(
         startTimestamp: Long,
         endTimestamp: Long,
-        limit: Int = 1000
+        limit: Int = 1000,
+        onPageFetched: suspend (List<SyncableBatteryReading>) -> Result<Unit> = { Result.success(Unit) }
     ): Result<List<SyncableBatteryReading>>
 
     /**

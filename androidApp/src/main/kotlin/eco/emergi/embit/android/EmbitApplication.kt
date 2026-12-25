@@ -46,7 +46,7 @@ import javax.inject.Inject
  * - AnalyticsManager, CrashlyticsManager, RemoteConfigManager
  *
  * Must instantiate manually (depend on Koin):
- * - AppStateManager (needs TokenStore, BidirectionalSyncUseCase)
+ * - AppStateManager (needs TokenStore, BidirectionalSyncUseCase, GetSyncSettingsUseCase)
  */
 @HiltAndroidApp
 class EmbitApplication : Application() {
@@ -86,7 +86,8 @@ class EmbitApplication : Application() {
         appStateManager = AppStateManager(
             context = this,
             tokenStore = GlobalContext.get().get(),
-            bidirectionalSyncUseCase = GlobalContext.get().get()
+            bidirectionalSyncUseCase = GlobalContext.get().get(),
+            getSyncSettingsUseCase = GlobalContext.get().get()
         )
 
         // Initialize Firebase services

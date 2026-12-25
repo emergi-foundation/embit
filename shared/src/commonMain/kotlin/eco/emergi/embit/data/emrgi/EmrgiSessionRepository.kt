@@ -44,7 +44,7 @@ class EmrgiSessionRepository(
     private val json: Json = Json { ignoreUnknownKeys = true }
 ) {
     suspend fun exchange(idToken: String, deviceKey: String): AuthState {
-        val result = apiClient.post<ExchangeResponse>(
+        val result = apiClient.post<ExchangeResponse, ExchangeRequest>(
             path = "/auth/firebase/exchange",
             body = ExchangeRequest(idToken = idToken, kind = "mobile", deviceKey = deviceKey)
         )

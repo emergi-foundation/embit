@@ -1,7 +1,10 @@
 package eco.emergi.embit.android.services
 
 import android.content.Context
+import eco.emergi.embit.domain.models.SyncInterval
+import eco.emergi.embit.domain.models.SyncSettings
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
+import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
 import eco.emergi.embit.platform.TokenStore
 import io.mockk.*
@@ -16,6 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * Unit tests for AppStateManager
@@ -40,7 +44,10 @@ class AppStateManagerTest {
     private lateinit var tokenFlow: MutableStateFlow<String?>
     private lateinit var tokenStore: TokenStore
     private lateinit var bidirectionalSyncUseCase: BidirectionalSyncUseCase
+    private lateinit var getSyncSettingsUseCase: GetSyncSettingsUseCase
     private lateinit var appStateManager: AppStateManager
+    private val scheduledDataSyncContexts = mutableListOf<Context>()
+    private val scheduledDataSyncSettings = mutableListOf<SyncSettings>()
 
     @Before
     fun setup() {
@@ -50,12 +57,21 @@ class AppStateManagerTest {
             every { tokenFlow } returns this@AppStateManagerTest.tokenFlow
         }
         bidirectionalSyncUseCase = mockk()
+        getSyncSettingsUseCase = mockk()
+        scheduledDataSyncContexts.clear()
+        scheduledDataSyncSettings.clear()
+        coEvery { getSyncSettingsUseCase() } returns Result.success(SyncSettings())
 
         appStateManager = AppStateManager(
             context = context,
             tokenStore = tokenStore,
             bidirectionalSyncUseCase = bidirectionalSyncUseCase,
-            dispatcher = testDispatcher
+            getSyncSettingsUseCase = getSyncSettingsUseCase,
+            dispatcher = testDispatcher,
+            scheduleDataSync = { ctx, settings ->
+                scheduledDataSyncContexts.add(ctx)
+                scheduledDataSyncSettings.add(settings)
+            }
         )
     }
 
@@ -191,5 +207,60 @@ class AppStateManagerTest {
         coVerify(exactly = 2) {
             bidirectionalSyncUseCase(any(), any(), any(), any())
         }
+    }
+
+    // ------------------------------------------------------------ DataSyncWorker scheduling (A4)
+
+    @Test
+    fun `test DataSyncWorker is scheduled once an emrgi bearer is stored`() = runTest(testDispatcher) {
+        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+        appStateManager.initialize()
+        tokenFlow.value = "emrgi-bearer-token"
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Scheduled exactly once, with the app context
+        assertEquals(1, scheduledDataSyncContexts.size)
+        assertEquals(context, scheduledDataSyncContexts.single())
+    }
+
+    @Test
+    fun `test DataSyncWorker is scheduled with the member's own sync settings, not a default`() =
+        runTest(testDispatcher) {
+            val memberSettings = SyncSettings(
+                autoSyncEnabled = true,
+                syncOnWifiOnly = true,
+                syncInterval = SyncInterval.DAILY
+            )
+            coEvery { getSyncSettingsUseCase() } returns Result.success(memberSettings)
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+            appStateManager.initialize()
+            tokenFlow.value = "emrgi-bearer-token"
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(listOf(memberSettings), scheduledDataSyncSettings)
+        }
+
+    @Test
+    fun `test DataSyncWorker scheduling is not repeated when the bearer is refreshed`() =
+        runTest(testDispatcher) {
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+            appStateManager.initialize()
+            tokenFlow.value = "emrgi-bearer-token"
+            testDispatcher.scheduler.advanceUntilIdle()
+            tokenFlow.value = "refreshed-emrgi-bearer-token"
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(1, scheduledDataSyncContexts.size)
+        }
+
+    @Test
+    fun `test DataSyncWorker is not scheduled without a stored bearer`() = runTest(testDispatcher) {
+        appStateManager.initialize()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(scheduledDataSyncContexts.isEmpty())
     }
 }
