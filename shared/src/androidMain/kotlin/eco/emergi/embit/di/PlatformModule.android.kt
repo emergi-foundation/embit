@@ -5,10 +5,10 @@ import com.google.firebase.auth.ktx.auth
 import com.google.firebase.firestore.ktx.firestore
 import com.google.firebase.ktx.Firebase
 import eco.emergi.embit.data.api.GridDataRepository
+import eco.emergi.embit.data.emrgi.EmrgiAppSettingsRepository
 import eco.emergi.embit.data.firebase.FirebaseAnalyticsRepository
 import eco.emergi.embit.data.firebase.FirebaseAuthRepository
 import eco.emergi.embit.data.firebase.FirebaseFeedbackRepository
-import eco.emergi.embit.data.firebase.FirebaseUserPreferencesRepository
 import eco.emergi.embit.data.firebase.FirestoreSyncRepository
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.repositories.VppRepositoryImpl
@@ -67,9 +67,12 @@ actual fun platformModule(): Module = module {
         FirebaseAuthRepository()
     }
 
-    // User Preferences Repository (Firestore)
+    // App Settings / User Preferences Repository (emrgi backend, GET/PUT /api/v1/me/app-settings)
     single<IUserPreferencesRepository> {
-        FirebaseUserPreferencesRepository(
+        EmrgiAppSettingsRepository(
+            apiClient = get(),
+            tokenStore = get(),
+            database = get(),
             authRepository = get()
         )
     }
