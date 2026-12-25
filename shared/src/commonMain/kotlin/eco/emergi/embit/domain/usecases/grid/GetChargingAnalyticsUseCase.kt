@@ -3,6 +3,7 @@ package eco.emergi.embit.domain.usecases.grid
 import eco.emergi.embit.domain.models.SmartChargingSession
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IGridDataRepository
+import kotlin.math.pow
 
 /**
  * Analyzes charging history and provides insights to help users optimize their charging behavior.
@@ -246,22 +247,25 @@ enum class RecommendationPriority {
 }
 
 /**
- * Multiplatform-compatible alternative to String.format()
+ * Multiplatform-compatible alternative to String.format().
+ *
+ * Rounds to a single integer of scaled units (e.g. cents for decimalPlaces = 2) first, then
+ * splits that integer into whole/fractional parts. Re-deriving the fractional part by
+ * multiplying the already-rounded [Double] a second time (the previous approach) reintroduces
+ * floating-point error and truncates it away instead of rounding, so e.g. 0.29 rendered as
+ * "0.28".
  */
-private fun formatDecimal(value: Double, decimalPlaces: Int): String {
-    val multiplier = when (decimalPlaces) {
-        0 -> 1.0
-        1 -> 10.0
-        2 -> 100.0
-        else -> 10.0
-    }
-    val rounded = kotlin.math.round(value * multiplier) / multiplier
-    return when (decimalPlaces) {
-        0 -> rounded.toInt().toString()
-        else -> {
-            val intPart = rounded.toInt()
-            val fracPart = ((rounded - intPart) * multiplier).toInt()
-            "$intPart.${fracPart.toString().padStart(decimalPlaces, '0')}"
-        }
-    }
+internal fun formatDecimal(value: Double, decimalPlaces: Int): String {
+    val multiplier = 10.0.pow(decimalPlaces)
+    val scaledTotal = kotlin.math.round(value * multiplier).toLong()
+    val divisor = multiplier.toLong()
+
+    if (decimalPlaces == 0) return scaledTotal.toString()
+
+    val isNegative = scaledTotal < 0
+    val absTotal = kotlin.math.abs(scaledTotal)
+    val intPart = absTotal / divisor
+    val fracPart = absTotal % divisor
+    val sign = if (isNegative) "-" else ""
+    return "$sign$intPart.${fracPart.toString().padStart(decimalPlaces, '0')}"
 }

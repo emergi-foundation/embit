@@ -12,12 +12,9 @@ import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
-import dagger.hilt.android.qualifiers.ApplicationContext
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import kotlinx.coroutines.tasks.await
 import java.util.*
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * Detects user location and configures grid mix based on their region.
@@ -29,13 +26,15 @@ import javax.inject.Singleton
  * - Midwest → MISO
  * - etc.
  *
- * WARNING: This class depends on Koin repository (IUserPreferencesRepository).
- * Do NOT inject this via Hilt in EmbitApplication - it will crash at startup!
- * Instead, manually instantiate it after Koin initialization using GlobalContext.get().
+ * WARNING: This class depends on Koin repository (IUserPreferencesRepository), which Hilt's graph
+ * cannot resolve. It is intentionally NOT @Inject-constructed: Hilt would either fail to resolve
+ * the Koin-only parameter type, or - if that were separately bound - collide with the manual
+ * [eco.emergi.embit.android.di.AppModule.provideLocationBasedGridManager] binding as a duplicate
+ * binding for this type. Construct it directly after Koin's startKoin() instead (see
+ * EmbitApplication.onCreate()).
  */
-@Singleton
-class LocationBasedGridManager @Inject constructor(
-    @ApplicationContext private val context: Context,
+class LocationBasedGridManager(
+    private val context: Context,
     private val userPreferencesRepository: IUserPreferencesRepository
 ) {
     private val TAG = "LocationGridManager"

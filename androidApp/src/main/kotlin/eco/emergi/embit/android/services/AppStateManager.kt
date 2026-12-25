@@ -2,7 +2,6 @@ package eco.emergi.embit.android.services
 
 import android.content.Context
 import android.util.Log
-import dagger.hilt.android.qualifiers.ApplicationContext
 import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
@@ -13,8 +12,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * Manages app-wide state initialization and automatic background tasks.
@@ -25,17 +22,19 @@ import javax.inject.Singleton
  * - Background data synchronization
  * - Location-based grid configuration updates
  *
- * WARNING: This class depends on Koin use cases (ObserveAuthStateUseCase, BidirectionalSyncUseCase).
- * Do NOT inject this via Hilt in EmbitApplication - it will crash at startup!
- * Instead, manually instantiate it after Koin initialization using GlobalContext.get().
+ * WARNING: This class depends on Koin use cases (ObserveAuthStateUseCase, BidirectionalSyncUseCase),
+ * which Hilt's graph cannot resolve. It is intentionally NOT @Inject-constructed: Hilt would either
+ * fail to resolve the Koin-only parameter types, or - if those were separately bound - collide with
+ * the manual [eco.emergi.embit.android.di.AppModule.provideAppStateManager] binding as a duplicate
+ * binding for this type. Construct it directly after Koin's startKoin() instead (see
+ * EmbitApplication.onCreate()).
  *
  * [dispatcher] defaults to [Dispatchers.IO] in production; tests pass a [kotlinx.coroutines.test.TestDispatcher]
  * so the background sync launched from [initialize] can be driven deterministically with advanceUntilIdle()
  * instead of racing a real dispatcher against a wall-clock delay.
  */
-@Singleton
-class AppStateManager @Inject constructor(
-    @ApplicationContext private val context: Context,
+class AppStateManager(
+    private val context: Context,
     private val observeAuthStateUseCase: ObserveAuthStateUseCase,
     private val bidirectionalSyncUseCase: BidirectionalSyncUseCase,
     dispatcher: CoroutineDispatcher = Dispatchers.IO
