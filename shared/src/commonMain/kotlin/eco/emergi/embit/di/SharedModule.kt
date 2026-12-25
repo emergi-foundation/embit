@@ -1,5 +1,6 @@
 package eco.emergi.embit.di
 
+import eco.emergi.embit.data.emrgi.EmrgiApiClient
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.local.EmbitDatabase
 import eco.emergi.embit.data.repositories.BatteryRepositoryImpl
@@ -15,6 +16,8 @@ import eco.emergi.embit.domain.usecases.auth.*
 import eco.emergi.embit.domain.usecases.grid.*
 import eco.emergi.embit.domain.usecases.sync.*
 import eco.emergi.embit.domain.usecases.vpp.*
+import eco.emergi.embit.platform.DefaultSignedOutSignal
+import eco.emergi.embit.platform.SignedOutSignal
 import org.koin.core.module.Module
 import org.koin.core.module.dsl.factoryOf
 import org.koin.core.module.dsl.singleOf
@@ -41,6 +44,20 @@ val sharedModule = module {
     single<IBatteryMonitorService> {
         val factory: BatteryMonitorServiceFactory = get()
         factory.create()
+    }
+
+    // emrgi API client
+    single<SignedOutSignal> {
+        DefaultSignedOutSignal()
+    }
+
+    single {
+        EmrgiApiClient(
+            engine = get(),
+            apiConfig = get(),
+            tokenStore = get(),
+            signedOutSignal = get()
+        )
     }
 
     // Use Cases

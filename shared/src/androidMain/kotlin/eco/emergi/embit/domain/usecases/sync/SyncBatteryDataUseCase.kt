@@ -8,6 +8,7 @@ import eco.emergi.embit.domain.models.SyncableBatteryReading
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IBatteryRepository
 import eco.emergi.embit.domain.repositories.ISyncRepository
+import eco.emergi.embit.platform.DeviceIdentity
 
 /**
  * Use case for syncing battery data to the cloud.
@@ -17,7 +18,8 @@ class SyncBatteryDataUseCase(
     private val syncRepository: ISyncRepository,
     private val batteryRepository: IBatteryRepository,
     private val authRepository: IAuthRepository,
-    private val context: Context
+    private val context: Context,
+    private val deviceIdentity: DeviceIdentity
 ) {
     /**
      * Sync unsynced battery readings to the cloud
@@ -91,18 +93,9 @@ class SyncBatteryDataUseCase(
     }
 
     /**
-     * Get a unique device identifier.
-     *
-     * [Build.MODEL] and [Build.DEVICE] are declared non-null in the Android SDK, but can
-     * actually be null in test environments (no Robolectric shadow) - same caveat as
-     * [getDeviceName] - so they must be read as nullable here to avoid the literal string
-     * "null" ending up in the device id.
+     * Get the stable, persisted per-install device identifier (UUIDv4).
      */
-    private fun getDeviceId(): String {
-        val model: String? = Build.MODEL
-        val device: String? = Build.DEVICE
-        return "${model ?: UNKNOWN_DEVICE_MODEL}_${device ?: UNKNOWN_DEVICE_MODEL}".replace(" ", "_")
-    }
+    private fun getDeviceId(): String = deviceIdentity.getOrCreateDeviceId()
 
     /**
      * Get a user-friendly device name.

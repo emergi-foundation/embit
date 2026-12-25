@@ -30,10 +30,8 @@ keystore.properties
 build/
 .kotlin/
 
-# Ralph loop state (claude-orchestration@embit) — never commit
-# Anchored to the repo root: an unanchored "data/" also matched the
-# eco.emergi.embit.data Kotlin package (e.g. shared/src/*/kotlin/.../data/),
-# silently blocking new source files there from being tracked.
+# Ralph loop state (claude-orchestration@embit) — never commit. Anchored to the repo root:
+# unanchored "data/" also matched source packages named eco.emergi.embit.data.*.
 /data/
 .venv/
 __pycache__/

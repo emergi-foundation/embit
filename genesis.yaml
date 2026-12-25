@@ -62,7 +62,7 @@ backlog:
   - 'GetChargingAnalyticsUseCase.formatDecimal formats from a rounded integer (e.g. cents) instead of truncating `((rounded - intPart) * multiplier).toInt()`: tests assert formatDecimal(1.15, 2) == "1.15", formatDecimal(0.29, 2) == "0.29", formatDecimal(1.14, 2) == "1.14", a negative value, and decimalPlaces = 3'
   - 'the Hilt graph resolves AppStateManager: either a @Provides CoroutineDispatcher binding (qualified, Dispatchers.IO) in a Hilt module or the test dispatcher injected through a secondary/@VisibleForTesting constructor so the @Inject constructor has no unbound parameter; `./gradlew :androidApp:assembleDevDebug` succeeds and is listed in the commit message'
   size: 2
-  state: todo
+  state: done
   blocked_by: []
   depends_on: []
   priority: 0
@@ -135,14 +135,75 @@ backlog:
   - DeviceIdentity returns the same UUID across two instances (persisted) and SyncBatteryDataUseCase no longer references Build.MODEL_DEVICE or ANDROID_ID (`grep -rn 'MODEL_DEVICE\|ANDROID_ID' shared androidApp` returns nothing)
   - BuildConfig.API_BASE_URL per flavor equals the emrgi hosts above and `grep -rn 'embit.eco' androidApp shared` returns nothing
   - '`./gradlew :androidApp:assembleDevDebug` succeeds; no Firebase code path changed'
+  - 'the Ktor bearer provider never sends a stale token: TokenStore changes (save, clear, the 401 path) invalidate the Auth plugin''s cached tokens (clearToken()/invalidate) — MockEngine tests: save A → request carries A; save B → next request carries B; clear → next request has no Authorization header'
+  - 'EmrgiApiClient''s error wrapper rethrows CancellationException (structured concurrency intact) and maps only other failures to EmrgiApiError.Network (test: a cancelled call propagates CancellationException)'
+  - a 404 maps to EmrgiApiError.FeatureOff only for routes marked as flag-gated (readings ingest, vpp, impact, points); an ordinary 404 (unknown device) maps to NotFound (tests for both)
+  - 'the dev flavor allows cleartext only for the emulator host: a network_security_config in the dev source set permits http to 10.0.2.2 (and localhost), staging/production keep cleartext off (test or a resource assertion per flavor)'
+  - DeviceIdentity.getOrCreateDeviceId is atomic (@Synchronized or a lock) and TokenStore creation handles a corrupt EncryptedSharedPreferences/Keystore (GeneralSecurityException/IOException → delete the prefs file and recreate once) without crashing (tests)
+  - 'scripts/quarantined-tests.txt stays empty of test lines (`grep -vc ''^#'' scripts/quarantined-tests.txt` prints 0): any flaky test touched by this card is made deterministic, never quarantined'
+  - 'SignedOutSignal does not replay: a collector subscribing after a 401 receives nothing until the next 401 (test); EmrgiApiClient still signs out on a fresh 401'
+  - 'TokenStore.android guards the initial token read with the same corrupt-keystore recovery as creation (test: a throwing first read yields an empty store, not a crash)'
+  - 'device identity and token never ride along in Android backup/restore: androidApp declares backup rules (android:fullBackupContent / dataExtractionRules) excluding the embit_device_identity and embit_token_store preference files, so a restore onto a new device cannot clone the UUID or the bearer (a resource test asserts both names are excluded)'
+  - 'corrupt-store recovery is complete: a failed INITIAL read (GeneralSecurityException, IOException or the SecurityException EncryptedSharedPreferences throws on bad ciphertext) deletes the prefs file AND the master key alias, recreates both once, and yields an empty store — tests for the initial-read path and for SecurityException'
+  - 'EmrgiApiClient maps response-body failures inside the protected call: a failing bodyAsText on a 409/4xx yields EmrgiApiError.Network (or Server), never an escaped exception, while CancellationException still propagates (test)'
   size: 2
-  state: in_progress
+  state: approved
   blocked_by: []
   depends_on: []
   priority: 1
   labels:
   - embit
   pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828535797431
+  pm_metadata:
+    failure_count: 2
+    last_failure:
+      at: '2026-12-25T05:31:35Z'
+      reason: task.stalemate -- stalemate -- iterations stopped changing the tree while criteria stayed unmet (iterations=3)
+      step: verify
+      exit_code: null
+      log_path: journalctl --user -u claude-orchestration@embit on muir; work log /home/ess/Documents/loop-roots/embit/docs/project_notes/issues.md
+      log_tail:
+      - '2026-12-25 00:28:35,899 INFO core.llm.claude_code_client: [claude:Read] /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-A1/shared/src/androidMain/kotlin/eco/emergi/embit/di/PlatformModule.android.kt'
+      - '2026-12-25 00:28:36,828 INFO core.llm.claude_code_client: [claude:Read] /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-A1/shared/src/commonMain/kotlin/eco/emergi/embit/di/SharedModule.kt'
+      - '2026-12-25 00:28:37,414 INFO core.llm.claude_code_client: [claude:Read] /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-A1/shared/src/androidMain/kotlin/eco/emergi/embit/domain/usecases/sync/SyncBatteryDataUseCase.kt'
+      - '2026-12-25 00:28:41,600 INFO core.llm.claude_code_client: [claude:Bash] grep -rn ''ApiConfig'' androidApp shared --include=*.kt | grep -v Test'
+      - '2026-12-25 00:28:43,344 INFO core.llm.claude_code_client: [claude:text] Good, this is all wired correctly. Now let''s check the test files and run verify.sh to see current status.'
+      - '2026-12-25 00:28:44,423 INFO core.llm.claude_code_client: [claude:Read] /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-A1/shared/src/commonTest/kotlin/eco/emergi/embit/data/emrgi/EmrgiApiClientTest.kt'
+      - '2026-12-25 00:28:45,820 INFO core.llm.claude_code_client: [claude:Read] /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-A1/shared/src/commonTest/kotlin/eco/emergi/embit/platform/SignedOutSignalTest.kt'
+      - '2026-12-25 00:28:46,450 INFO core.llm.claude_code_client: [claude:Read] /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-A1/shared/src/commonTest/kotlin/eco/emergi/embit/platform/FakeTokenStore.kt'
+      - '2026-12-25 00:28:48,832 INFO core.llm.claude_code_client: [claude:text] This already looks like a thorough, complete implementation covering nearly all acceptance criteria. Let''s check the rem'
+      - '2026-12-25 00:28:49,907 INFO core.llm.claude_code_client: [claude:Read] /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-A1/shared/src/androidUnitTest/kotlin/eco/emergi/embit/platform/TokenStoreTest.kt'
+      - '2026-12-25 00:28:50,614 INFO core.llm.claude_code_client: [claude:Read] /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-A1/shared/src/androidUnitTest/kotlin/eco/emergi/embit/platform/DeviceIdentityTest.kt'
+      - '2026-12-25 00:28:52,399 INFO core.llm.claude_code_client: [claude:Bash] find androidApp/src -iname ''network_security_config.xml'' | xargs -I{} sh -c ''ech'
+      - '2026-12-25 00:28:57,775 INFO core.llm.claude_code_client: [claude:text] This implementation appears essentially complete and well-tested. Let''s now run the actual verify gate to confirm accept'
+      - '2026-12-25 00:28:58,819 INFO core.llm.claude_code_client: [claude:Bash] ls verify.sh && head -50 verify.sh'
+      - '2026-12-25 00:29:01,013 INFO core.llm.claude_code_client: [claude:text] This can take a while since it''s a full Gradle build. Let''s run it with an extended timeout in the background.'
+      - '2026-12-25 00:29:01,692 INFO core.llm.claude_code_client: [claude:Bash] bash verify.sh 2>&1 | tail -150'
+      - '2026-12-25 00:29:52,963 INFO core.llm.claude_code_client: [claude:text] Core verify.sh passes. Let me confirm the explicit `assembleDevDebug` criterion too.'
+      - '2026-12-25 00:29:54,649 INFO core.llm.claude_code_client: [claude:Bash] export JAVA_HOME="/usr/lib/jvm/java-21-openjdk-amd64" ANDROID_HOME="$HOME/androi'
+      - '2026-12-25 00:31:00,112 INFO core.llm.claude_code_client: [claude:Bash] git status --porcelain --ignored=no && echo "--- .venv check ---" && git check-i'
+      - '2026-12-25 00:31:11,748 INFO core.llm.claude_code_client: [claude:Bash] find androidApp/src/staging androidApp/src/production -iname ''*network_security*'
+      - '2026-12-25 00:31:15,515 INFO core.llm.claude_code_client: [claude:Bash] ls androidApp/src/ | grep -E ''staging|production|dev'''
+      - '2026-12-25 00:31:19,462 INFO core.llm.claude_code_client: [claude:text] Good — staging/production have no source-set overrides at all, so they correctly inherit the platform default (cleartext'
+      - '2026-12-25 00:31:22,313 INFO core.llm.claude_code_client: [claude:Bash] git diff b5a2fcf..HEAD -- androidApp/src/main/kotlin/eco/emergi/embit/android/di'
+      - '2026-12-25 00:31:32,231 INFO core.llm.claude_code_client: [claude:text] No Firebase-related diffs — the card''s "no Firebase code path changed" requirement holds.  ## Summary  This task was alr'
+      - '2026-12-25 00:31:32,248 INFO core.llm.claude_code_client: [claude:done] 219.2s, 32 turns, cost=$0.6787 (subscription)'
+      - '2026-12-25 00:31:33,002 WARNING agents.pair_programmer.agent: JSON parse failed, extracting from code blocks'
+      - '2026-12-25 00:31:33,020 WARNING agents.pair_programmer.agent: Could not extract files from agent output; wrote raw to data/ for debug'
+      - '2026-12-25 00:31:33,021 WARNING agents.pair_programmer.agent: Task EMBIT-A1 did not complete: agent output could not be parsed into files/tests'
+      - '2026-12-25 00:31:33,021 ERROR core.ralph_loop.driver: Pair Programmer failed: agent output could not be parsed into files/tests'
+      - '2026-12-25 00:31:33,024 INFO core.cost_tracker.subscription_tracker: Usage recorded: ralph-loop/claude-haiku-4-5-20251001 - 180 in + 723 out = 903 tokens (~$0.0038 equivalent)'
+      - '2026-12-25 00:31:33,041 ERROR core.ralph_loop.driver: Stalemate detected for task EMBIT-A1. Aborting.'
+      - '2026-12-25 00:31:33,049 INFO core.ralph_loop.driver: Event: task.stalemate - {''task_id'': ''EMBIT-A1'', ''iterations'': 3}'
+      - '2026-12-25 00:31:33,315 INFO httpx: HTTP Request: POST http://100.122.2.116:3457/mcp/ "HTTP/1.1 200 OK"'
+      - '2026-12-25 00:31:33,332 INFO mcp.client.streamable_http: Negotiated protocol version: 2025-11-25'
+      - '2026-12-25 00:31:33,354 INFO httpx: HTTP Request: POST http://100.122.2.116:3457/mcp/ "HTTP/1.1 202 Accepted"'
+      - '2026-12-25 00:31:33,365 INFO httpx: HTTP Request: POST http://100.122.2.116:3457/mcp/ "HTTP/1.1 200 OK"'
+      - '2026-12-25 00:31:33,397 INFO httpx: HTTP Request: POST http://100.122.2.116:3457/mcp/ "HTTP/1.1 200 OK"'
+      - '2026-12-25 00:31:33,971 INFO core.ralph_loop.worktree: [worktree] removed /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-A1'
+      - '2026-12-25 00:31:35,305 ERROR __main__: ❌ Task EMBIT-A1 failed'
+      - '2026-12-25 00:31:35,564 INFO __main__: Updated EMBIT-A1 state: failed'
+    failure_reason: task.stalemate -- stalemate -- iterations stopped changing the tree while criteria stayed unmet (iterations=3)
 - id: EMBIT-A3
   title: 'SQLDelight schema v2: baseline 1.db, clientUuid, SyncState'
   type: task
@@ -155,13 +216,63 @@ backlog:
   - a migration test opens a v1 database (fixture built in-test from the v1 schema), applies the migration and asserts every BatteryReading row has a non-null unique clientUuid and SyncState exists
   - BatteryReading.sq exposes clientUuid on reads and markReadingsAsSynced accepts clientUuids; the CLAUDE.md schema section documents v2
   size: 2
-  state: todo
+  state: in_progress
   blocked_by: []
   depends_on: []
   priority: 1
   labels:
   - embit
   pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221828300242730
+  pm_metadata:
+    failure_count: 1
+    last_failure:
+      at: '2026-12-25T04:04:43Z'
+      reason: task.stalemate -- stalemate -- iterations stopped changing the tree while criteria stayed unmet (iterations=3)
+      step: verify
+      exit_code: null
+      log_path: journalctl --user -u claude-orchestration@embit on muir; work log /home/ess/Documents/loop-roots/embit/docs/project_notes/issues.md
+      log_tail:
+      - '2026-12-24 23:04:22,073 ERROR core.ralph_loop.driver: Pair Programmer failed: Claude CLI exited 143: unknown error'
+      - '2026-12-24 23:04:22,089 INFO core.cost_tracker.subscription_tracker: Usage recorded: ralph-loop/claude-haiku-4-5-20251001 - 141 in + 566 out = 707 tokens (~$0.0030 equivalent)'
+      - '2026-12-24 23:04:22,098 INFO core.ralph_loop.driver: Ralph Loop iteration 2/30'
+      - '2026-12-24 23:04:22,151 INFO core.model_router.router: Trivial task (type=task, size=2), downgrading from claude-sonnet-4-5 to claude-haiku-4'
+      - '2026-12-24 23:04:22,152 INFO core.model_router.router: Selected model: claude-haiku-4-5-20251001 for task_type=task, iteration=2'
+      - '2026-12-24 23:04:22,152 INFO core.ralph_loop.driver: Executing with Pair Programmer agent (model: claude-haiku-4-5-20251001)'
+      - '2026-12-24 23:04:28,815 INFO core.llm.claude_code_client: Agent CLI available: 2.1.334 (Claude Code) (claude-project, account=auto)'
+      - '2026-12-24 23:04:28,894 INFO agents.pair_programmer.agent: Pair Programmer executing task: EMBIT-A3 - SQLDelight schema v2: baseline 1.db, clientUuid, SyncState'
+      - '2026-12-24 23:04:28,934 INFO core.llm.claude_code_client: [agent] backend=claude-project account=/home/ess/.claude model=claude-sonnet-5'
+      - "2026-12-24 23:04:31,897 ERROR core.llm.claude_code_client: Claude Code CLI execution failed: Claude CLI exited 143: unknown error\nTraceback (most recent call last):\n  File \"/home/ess/Documents/apps/workbench/claude-orchestration-system/core/llm/claude_code_client.py\", line 336, in create_message\n   "
+      - "2026-12-24 23:04:31,898 ERROR agents.pair_programmer.agent: Code generation failed: Claude CLI exited 143: unknown error\nTraceback (most recent call last):\n  File \"/home/ess/Documents/apps/workbench/claude-orchestration-system/agents/pair_programmer/agent.py\", line 414, in _generate_code\n    respons"
+      - "2026-12-24 23:04:31,900 ERROR agents.pair_programmer.agent: Task EMBIT-A3 failed: Claude CLI exited 143: unknown error\nTraceback (most recent call last):\n  File \"/home/ess/Documents/apps/workbench/claude-orchestration-system/agents/pair_programmer/agent.py\", line 145, in _execute_task\n    code_outpu"
+      - '2026-12-24 23:04:31,901 ERROR core.ralph_loop.driver: Pair Programmer failed: Claude CLI exited 143: unknown error'
+      - '2026-12-24 23:04:31,904 INFO core.cost_tracker.subscription_tracker: Usage recorded: ralph-loop/claude-haiku-4-5-20251001 - 144 in + 576 out = 720 tokens (~$0.0030 equivalent)'
+      - '2026-12-24 23:04:31,910 INFO core.ralph_loop.driver: Ralph Loop iteration 3/30'
+      - '2026-12-24 23:04:31,922 INFO core.model_router.router: Trivial task (type=task, size=2), downgrading from claude-sonnet-4-5 to claude-haiku-4'
+      - '2026-12-24 23:04:31,923 INFO core.model_router.router: Selected model: claude-haiku-4-5-20251001 for task_type=task, iteration=3'
+      - '2026-12-24 23:04:31,923 INFO core.ralph_loop.driver: Executing with Pair Programmer agent (model: claude-haiku-4-5-20251001)'
+      - '2026-12-24 23:04:32,853 INFO core.llm.claude_code_client: Agent CLI available: 2.1.334 (Claude Code) (claude-project, account=auto)'
+      - '2026-12-24 23:04:32,958 INFO agents.pair_programmer.agent: Pair Programmer executing task: EMBIT-A3 - SQLDelight schema v2: baseline 1.db, clientUuid, SyncState'
+      - '2026-12-24 23:04:32,973 INFO core.llm.claude_code_client: [agent] backend=claude-project account=/home/ess/.claude model=claude-sonnet-5'
+      - "2026-12-24 23:04:38,061 ERROR core.llm.claude_code_client: Claude Code CLI execution failed: Claude CLI exited 143: unknown error\nTraceback (most recent call last):\n  File \"/home/ess/Documents/apps/workbench/claude-orchestration-system/core/llm/claude_code_client.py\", line 336, in create_message\n   "
+      - "2026-12-24 23:04:38,065 ERROR agents.pair_programmer.agent: Code generation failed: Claude CLI exited 143: unknown error\nTraceback (most recent call last):\n  File \"/home/ess/Documents/apps/workbench/claude-orchestration-system/agents/pair_programmer/agent.py\", line 414, in _generate_code\n    respons"
+      - "2026-12-24 23:04:38,070 ERROR agents.pair_programmer.agent: Task EMBIT-A3 failed: Claude CLI exited 143: unknown error\nTraceback (most recent call last):\n  File \"/home/ess/Documents/apps/workbench/claude-orchestration-system/agents/pair_programmer/agent.py\", line 145, in _execute_task\n    code_outpu"
+      - '2026-12-24 23:04:38,075 ERROR core.ralph_loop.driver: Pair Programmer failed: Claude CLI exited 143: unknown error'
+      - '2026-12-24 23:04:38,076 INFO core.cost_tracker.subscription_tracker: Usage recorded: ralph-loop/claude-haiku-4-5-20251001 - 144 in + 579 out = 723 tokens (~$0.0030 equivalent)'
+      - '2026-12-24 23:04:38,083 ERROR core.ralph_loop.driver: Stalemate detected for task EMBIT-A3. Aborting.'
+      - '2026-12-24 23:04:38,861 INFO core.messaging.nats_client: Created stream: TASKS'
+      - '2026-12-24 23:04:38,873 INFO core.messaging.nats_client: Created stream: AGENTS'
+      - '2026-12-24 23:04:38,875 INFO core.messaging.nats_client: Created stream: COSTS'
+      - '2026-12-24 23:04:38,875 INFO core.messaging.nats_client: Connected to NATS at nats://localhost:14222'
+      - '2026-12-24 23:04:38,875 INFO core.ralph_loop.driver: Event: task.stalemate - {''task_id'': ''EMBIT-A3'', ''iterations'': 3}'
+      - '2026-12-24 23:04:41,741 INFO httpx: HTTP Request: POST http://100.122.2.116:3457/mcp/ "HTTP/1.1 200 OK"'
+      - '2026-12-24 23:04:41,745 INFO mcp.client.streamable_http: Negotiated protocol version: 2025-11-25'
+      - '2026-12-24 23:04:41,778 INFO httpx: HTTP Request: POST http://100.122.2.116:3457/mcp/ "HTTP/1.1 202 Accepted"'
+      - '2026-12-24 23:04:41,791 INFO httpx: HTTP Request: POST http://100.122.2.116:3457/mcp/ "HTTP/1.1 200 OK"'
+      - '2026-12-24 23:04:41,820 INFO httpx: HTTP Request: POST http://100.122.2.116:3457/mcp/ "HTTP/1.1 200 OK"'
+      - '2026-12-24 23:04:41,946 INFO core.ralph_loop.worktree: [worktree] removed /home/ess/Documents/loop-roots/embit/data/worktrees/EMBIT-A3'
+      - '2026-12-24 23:04:43,615 ERROR __main__: ❌ Task EMBIT-A3 failed'
+      - '2026-12-24 23:04:43,958 INFO __main__: Updated EMBIT-A3 state: failed'
+    failure_reason: task.stalemate -- stalemate -- iterations stopped changing the tree while criteria stayed unmet (iterations=3)
 - id: EMBIT-H3
   title: README + CLAUDE.md refresh; archive the root doc sprawl
   type: task
@@ -463,6 +574,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221829336915788
 - id: EMBIT-A13
   title: 'Home = impact + points: capacity on call, energy shifted, CO2 avoided, events answered, community totals'
   type: task
@@ -481,6 +593,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221829337032367
 - id: EMBIT-A14
   title: Invite flow + impact share card
   type: task
@@ -497,6 +610,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221829291478225
 - id: EMBIT-A15
   title: 'Community: region leaderboard and opted-in members'
   type: task
@@ -512,6 +626,7 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221829216408513
 - id: EMBIT-A16
   title: 'Autopilot executor: act under grants within constraints, offline-safe, every action reported'
   type: task
@@ -530,3 +645,22 @@ backlog:
   priority: 1
   labels:
   - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221829337032273
+- id: EMBIT-A17
+  title: 'A1 residuals: process-wide lock for DeviceIdentity, synchronized bearer-cache sync'
+  type: task
+  description: 'Panel residuals from EMBIT-A1 (approved 2026-12-25 on a split): (a) AndroidDeviceIdentity.getOrCreateDeviceId uses a per-instance @Synchronized, so two instances racing on a fresh install can mint different UUIDs — use one process-wide lock (companion object Mutex/ReentrantLock or synchronized on a shared object) around read+write and test two instances racing on empty prefs produce one id; (b) EmrgiApiClient''s syncBearerCacheWithTokenStore reads/updates lastSyncedToken and invalidates the Auth cache without synchronization — guard it with a Mutex so two concurrent requests straddling a token change never attach the old token (test with two concurrent calls across a save); (c) TokenStore.android saveToken/clear write prefs then update the StateFlow without a lock — serialize them (test: interleaved save/clear leave prefs and flow consistent). Program: embit → emrgi integration (plan ~/.claude/plans/replicated-discovering-stardust.md). Owner: Ralph loop (embit board). `bash verify.sh` is the definition of done. (d) set sendWithoutRequest { true } on the bearer provider for the emrgi hosts.'
+  acceptance_criteria:
+  - '`bash verify.sh` exits 0 with new tests: two AndroidDeviceIdentity instances racing on empty prefs observe one UUID; two concurrent client calls across a token save both carry the new token; interleaved saveToken/clear leave prefs and the token flow consistent'
+  - no new quarantine entries; no behaviour change to the public API of EmrgiApiClient, TokenStore or DeviceIdentity
+  - 'the bearer provider sends the Authorization header preemptively (`sendWithoutRequest { true }` for the emrgi hosts) so authenticated calls do not pay a 401-challenge round trip; a MockEngine test asserts the FIRST request already carries the header (emrgi''s 401 does return WWW-Authenticate: Bearer, so today''s challenge flow works but doubles requests)'
+  size: 1
+  state: todo
+  blocked_by:
+  - EMBIT-A1
+  depends_on:
+  - EMBIT-A1
+  priority: 1
+  labels:
+  - embit
+  pm_url: https://app.asana.com/1/1337952238460/project/1221827670019647/task/1221830290645715
