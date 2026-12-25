@@ -35,6 +35,9 @@ build/
 /data/
 .venv/
 __pycache__/
+
+# Pinned CLI tools downloaded by scripts (e.g. actionlint) — never commit.
+/.tools/
 *.pyc
 docs/project_notes/issues.md
 docs/project_notes/triage.json
