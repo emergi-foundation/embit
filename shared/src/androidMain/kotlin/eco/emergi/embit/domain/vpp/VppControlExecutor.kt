@@ -7,6 +7,7 @@ import android.os.PowerManager
 import androidx.work.WorkManager
 import eco.emergi.embit.domain.models.*
 import eco.emergi.embit.domain.repositories.IAuthRepository
+import eco.emergi.embit.platform.DeviceIdentity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -25,7 +26,8 @@ import kotlin.math.abs
  */
 class AndroidVppControlExecutor(
     private val context: Context,
-    private val authRepository: IAuthRepository
+    private val authRepository: IAuthRepository,
+    private val deviceIdentity: DeviceIdentity
 ) : VppControlExecutor {
 
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -275,10 +277,5 @@ class AndroidVppControlExecutor(
         )
     }
 
-    private fun getDeviceId(): String {
-        return android.provider.Settings.Secure.getString(
-            context.contentResolver,
-            android.provider.Settings.Secure.ANDROID_ID
-        )
-    }
+    private fun getDeviceId(): String = deviceIdentity.getOrCreateDeviceId()
 }

@@ -24,6 +24,12 @@ import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.SyncBatteryDataUseCase
 import eco.emergi.embit.domain.vpp.AndroidVppControlExecutor
 import eco.emergi.embit.domain.vpp.VppControlExecutor
+import eco.emergi.embit.platform.AndroidDeviceIdentity
+import eco.emergi.embit.platform.AndroidTokenStore
+import eco.emergi.embit.platform.DeviceIdentity
+import eco.emergi.embit.platform.TokenStore
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.engine.okhttp.OkHttp
 import org.koin.core.module.Module
 import org.koin.dsl.module
 
@@ -41,6 +47,19 @@ actual fun platformModule(): Module = module {
 
     single {
         BatteryMonitorServiceFactory(context = get())
+    }
+
+    // emrgi API client platform wiring
+    single<DeviceIdentity> {
+        AndroidDeviceIdentity(context = get())
+    }
+
+    single<TokenStore> {
+        AndroidTokenStore(context = get())
+    }
+
+    single<HttpClientEngine> {
+        OkHttp.create()
     }
 
     // Auth Repository (Firebase)
@@ -90,7 +109,8 @@ actual fun platformModule(): Module = module {
     single<VppControlExecutor> {
         AndroidVppControlExecutor(
             context = get(),
-            authRepository = get()
+            authRepository = get(),
+            deviceIdentity = get()
         )
     }
 
@@ -118,7 +138,8 @@ actual fun platformModule(): Module = module {
             syncRepository = get(),
             batteryRepository = get(),
             authRepository = get(),
-            context = get()
+            context = get(),
+            deviceIdentity = get()
         )
     }
 

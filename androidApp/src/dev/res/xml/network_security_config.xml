@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  dev flavor only: permits plaintext HTTP to the Android emulator's host loopback (10.0.2.2)
+  and localhost, so `embit.apiBaseUrl=http://10.0.2.2:8000` in local.properties works against a
+  locally running emrgi backend. The real dev.emrgi.coop host is HTTPS and unaffected. staging
+  and production flavors ship no network_security_config, so they keep the platform default
+  (cleartext traffic disabled, targetSdk 35 >= 28).
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">10.0.2.2</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

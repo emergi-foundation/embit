@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  android:fullBackupContent target (API 23-30 Auto Backup for Apps). Device identity and the
+  emrgi bearer token must never ride along in a backup/restore: cloning either onto a new device
+  would let it impersonate this install or reuse a signed-in session that belongs to the old one.
+  Filenames match AndroidTokenStore/AndroidDeviceIdentity's PREFS_FILE_NAME constants.
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="embit_token_store.xml" />
+    <exclude domain="sharedpref" path="embit_device_identity.xml" />
+</full-backup-content>
