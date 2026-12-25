@@ -28,7 +28,12 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.datetime.Clock
+import kotlinx.serialization.Serializable
 import kotlin.test.*
+
+/** Stand-in for whatever `GET /api/v1/me` actually returns; only used to confirm a 200/401. */
+@Serializable
+private data class MeProbe(val ok: Boolean = true)
 
 /**
  * Tests for AuthViewModel.
@@ -88,23 +93,23 @@ class AuthViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun sessionRepository(engine: HttpClientEngine): EmrgiSessionRepository {
+    /** An engine that always exchanges successfully; used by tests not exercising the exchange outcome itself. */
+    private fun signedInEngine(): HttpClientEngine = MockEngine {
+        respond(content = """{"token":"session-abc"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+    }
+
+    private fun createViewModel(engine: HttpClientEngine = signedInEngine()): AuthViewModel =
+        createViewModelWithClient(engine).first
+
+    /** Like [createViewModel], but also hands back the [EmrgiApiClient] so a test can make a follow-up request itself. */
+    private fun createViewModelWithClient(engine: HttpClientEngine): Pair<AuthViewModel, EmrgiApiClient> {
         val apiClient = EmrgiApiClient(
             engine = engine,
             apiConfig = ApiConfig(baseUrl = "https://example.test"),
             tokenStore = tokenStore,
             signedOutSignal = signedOutSignal
         )
-        return EmrgiSessionRepository(apiClient, tokenStore)
-    }
-
-    /** An engine that always exchanges successfully; used by tests not exercising the exchange outcome itself. */
-    private fun signedInEngine(): HttpClientEngine = MockEngine {
-        respond(content = """{"token":"session-abc"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
-    }
-
-    private fun createViewModel(engine: HttpClientEngine = signedInEngine()): AuthViewModel {
-        return AuthViewModel(
+        val viewModel = AuthViewModel(
             observeAuthStateUseCase = observeAuthStateUseCase,
             startPhoneVerificationUseCase = startPhoneVerificationUseCase,
             confirmCodeUseCase = confirmCodeUseCase,
@@ -113,12 +118,13 @@ class AuthViewModelTest {
             signInWithGoogleUseCase = signInWithGoogleUseCase,
             isNewUserUseCase = isNewUserUseCase,
             authRepository = fakeAuthRepository,
-            sessionRepository = sessionRepository(engine),
+            sessionRepository = EmrgiSessionRepository(apiClient, tokenStore),
             deviceIdentity = deviceIdentity,
             signedOutSignal = signedOutSignal,
             userPreferencesRepository = fakeUserPreferencesRepository,
             viewModelScope = viewModelScope
         )
+        return viewModel to apiClient
     }
 
     @Test
@@ -194,6 +200,46 @@ class AuthViewModelTest {
     }
 
     @Test
+    fun phoneAutoVerificationWithoutConfirmCodeRunsTheExchangeAndSignsIn() = runTest {
+        // Firebase's onVerificationCompleted signs the user in directly (no SMS code, so
+        // confirmCode() is never called); the only signal the ViewModel gets is Firebase's own
+        // auth state turning Authenticated. Modeled here by driving the fake's state directly.
+        val testUser = createTestUser()
+        val viewModel = createViewModel(signedInEngine())
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeAuthRepository.emitAuthState(AuthState.Authenticated(testUser))
+        viewModel.authState.first { it == AuthState.SignedIn }
+
+        assertEquals(AuthState.SignedIn, viewModel.authState.value)
+        assertEquals(testUser, viewModel.currentUser.value)
+    }
+
+    @Test
+    fun confirmCodeFollowedByAFirebaseAuthStateEchoDoesNotExchangeTwice() = runTest {
+        // In production, Firebase's own authStateListener also reports Authenticated for the
+        // same sign-in confirmCode() just completed; that echo (modeled here via emitAuthState)
+        // must not trigger a second exchange.
+        val testUser = createTestUser()
+        var exchangeCount = 0
+        val engine = MockEngine {
+            exchangeCount += 1
+            respond(content = """{"token":"session-abc"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+        }
+        val viewModel = createViewModel(engine)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeAuthRepository.setConfirmCodeResult(AuthResult.Success(testUser))
+        viewModel.confirmCode("123456")
+        viewModel.authState.first { it == AuthState.SignedIn }
+
+        fakeAuthRepository.emitAuthState(AuthState.Authenticated(testUser))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(1, exchangeCount)
+    }
+
+    @Test
     fun signinwithgoogleThenExchange200SetsIsNewUserFlag() = runTest {
         val testUser = createTestUser(email = "google@example.com", displayName = "Google User")
         val viewModel = createViewModel(signedInEngine())
@@ -203,7 +249,7 @@ class AuthViewModelTest {
         fakeUserPreferencesRepository.setIsNewUser(true)
 
         viewModel.signInWithGoogle("fake-google-id-token")
-        viewModel.authState.first { it != AuthState.Unauthenticated }
+        viewModel.authState.first { it == AuthState.SignedIn }
 
         assertEquals(AuthState.SignedIn, viewModel.authState.value)
         assertTrue(viewModel.isNewUser.value)
@@ -226,7 +272,7 @@ class AuthViewModelTest {
         fakeAuthRepository.setGoogleSignInResult(AuthResult.Success(testUser))
 
         viewModel.signInWithGoogle("fake-google-id-token")
-        viewModel.authState.first { it != AuthState.Unauthenticated }
+        viewModel.authState.first { it is AuthState.NotAMember }
 
         val state = viewModel.authState.value
         assertTrue(state is AuthState.NotAMember)
@@ -272,7 +318,7 @@ class AuthViewModelTest {
 
         fakeAuthRepository.setConfirmCodeResult(AuthResult.Success(testUser))
         viewModel.confirmCode("123456")
-        viewModel.authState.first { it != AuthState.Unauthenticated }
+        viewModel.authState.first { it == AuthState.SignedIn }
         assertEquals(AuthState.SignedIn, viewModel.authState.value)
 
         signedOutSignal.emit()
@@ -280,6 +326,90 @@ class AuthViewModelTest {
 
         assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
         assertNull(viewModel.currentUser.value)
+    }
+
+    @Test
+    fun aFreshViewModelWithNoStoredBearerIsUnauthenticatedWithoutAnyHttpCall() = runTest {
+        val failingEngine = MockEngine { fail("no HTTP request should be made when there is no stored bearer") }
+
+        val viewModel = createViewModel(failingEngine)
+
+        assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
+    }
+
+    @Test
+    fun aFreshViewModelWithAStoredBearerStaysLoadingThenSignsInOnceGetMeSucceeds() = runTest {
+        tokenStore.saveToken("stored-bearer")
+        var requestedPath: String? = null
+        val meEngine = MockEngine { request ->
+            requestedPath = request.url.encodedPath
+            respond(content = """{"ok":true}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+        }
+
+        val viewModel = createViewModel(meEngine)
+
+        // Whatever authState reads before this resolves (Loading, by construction — see
+        // AuthViewModel's _authState initializer), it must never have been Unauthenticated,
+        // i.e. the ViewModel must never have looked "signed out" merely because it was new.
+        assertNotEquals(AuthState.Unauthenticated, viewModel.authState.value)
+
+        viewModel.authState.first { it == AuthState.SignedIn }
+
+        assertEquals("/api/v1/me", requestedPath)
+        assertEquals("stored-bearer", tokenStore.getToken())
+    }
+
+    @Test
+    fun aFreshViewModelWithAStaleStoredBearerIsSignedOutAndTheTokenIsCleared() = runTest {
+        tokenStore.saveToken("stale-bearer")
+        val meEngine = MockEngine { respond(content = "", status = HttpStatusCode.Unauthorized) }
+
+        val viewModel = createViewModel(meEngine)
+
+        viewModel.authState.first { it == AuthState.Unauthenticated }
+
+        assertNull(tokenStore.getToken())
+    }
+
+    @Test
+    fun signoutClearsTheStoredBearerAndTheNextRequestCarriesNoAuthorizationHeader() = runTest {
+        var capturedAuthHeader: String? = "unset"
+        val engine = MockEngine { request ->
+            capturedAuthHeader = request.headers[HttpHeaders.Authorization]
+            respond(content = """{"ok":true}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+        }
+        val (viewModel, apiClient) = createViewModelWithClient(engine)
+        testDispatcher.scheduler.advanceUntilIdle()
+        // Saved after construction so it doesn't trigger init's restoreSession() racing with
+        // the signOut() below; this test is only about signOut() clearing the bearer.
+        tokenStore.saveToken("session-token")
+        fakeAuthRepository.setSignOutResult(Result.success(Unit))
+
+        viewModel.signOut()
+        viewModel.uiState.first { it is AuthUiState.Success || it is AuthUiState.Error }
+
+        assertNull(tokenStore.getToken())
+
+        apiClient.get<MeProbe>("/api/v1/me")
+
+        assertNull(capturedAuthHeader, "the request right after signOut() must carry no Authorization header")
+    }
+
+    @Test
+    fun continueLocalOnlyClearsTheStoredBearer() = runTest {
+        val failingEngine = MockEngine { fail("local-only mode must never make an HTTP request") }
+        val viewModel = createViewModel(failingEngine)
+        testDispatcher.scheduler.advanceUntilIdle()
+        // Saved after construction so it doesn't trigger init's restoreSession() against the
+        // failing engine; this test is only about continueLocalOnly() itself making no request.
+        tokenStore.saveToken("session-token")
+
+        viewModel.continueLocalOnly()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(fakeAuthRepository.continueLocalOnlyCalled)
+        assertNull(tokenStore.getToken())
+        assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
     }
 
     @Test
@@ -335,7 +465,7 @@ class AuthViewModelTest {
         fakeAuthRepository.setGoogleSignInResult(AuthResult.Success(createTestUser()))
         fakeUserPreferencesRepository.setIsNewUser(true)
         viewModel.signInWithGoogle("token")
-        viewModel.authState.first { it != AuthState.Unauthenticated }
+        viewModel.authState.first { it == AuthState.SignedIn }
         assertTrue(viewModel.isNewUser.value)
 
         viewModel.clearNewUserFlag()

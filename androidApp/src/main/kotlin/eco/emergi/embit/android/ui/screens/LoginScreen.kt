@@ -1,6 +1,7 @@
 package eco.emergi.embit.android.ui.screens
 
 import android.app.Activity
+import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +41,13 @@ import eco.emergi.embit.presentation.AuthUiState
 import eco.emergi.embit.presentation.AuthViewModel
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+
+/** Unwraps a Compose [android.content.Context] (which may be a ContextWrapper, e.g. a themed context) to find its hosting Activity, instead of assuming [LocalContext] is always one. */
+private tailrec fun android.content.Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 /**
  * Login screen: Firebase phone-number verification and Google sign-in, both exchanged for an
@@ -90,9 +99,13 @@ fun LoginScreen(
         )
     }
 
-    // Phone verification needs a host Activity for Firebase's reCAPTCHA fallback.
+    // Phone verification needs a host Activity for Firebase's reCAPTCHA fallback. LocalContext
+    // may be a ContextWrapper rather than the Activity itself, so unwrap it instead of casting.
     LaunchedEffect(Unit) {
-        (authRepository as? FirebaseAuthRepository)?.attachActivity(context as Activity)
+        val hostActivity = context.findActivity()
+        if (hostActivity != null) {
+            (authRepository as? FirebaseAuthRepository)?.attachActivity(hostActivity)
+        }
     }
 
     val uiState by viewModel.uiState.collectAsState()
@@ -102,6 +115,13 @@ fun LoginScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var phoneNumber by remember { mutableStateOf("") }
+    var verificationCode by remember { mutableStateOf("") }
+    var codeSent by rememberSaveable { mutableStateOf(false) }
+    // Which provider actually completed sign-in, set right before the call that leads to it
+    // (confirmCode for phone, signInWithGoogle for Google) rather than guessed from UI state.
+    var authMethodUsed by remember { mutableStateOf<String?>(null) }
+
     // One Tap launcher
     val oneTapLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -110,6 +130,7 @@ fun LoginScreen(
             result.data?.let { data ->
                 val idToken = googleSignInManager.getGoogleIdToken(data)
                 if (idToken != null) {
+                    authMethodUsed = "google"
                     viewModel.signInWithGoogle(idToken)
                 } else {
                     scope.launch {
@@ -123,15 +144,11 @@ fun LoginScreen(
         }
     }
 
-    var phoneNumber by remember { mutableStateOf("") }
-    var verificationCode by remember { mutableStateOf("") }
-    var codeSent by remember { mutableStateOf(false) }
-
     // Handle auth state changes
     LaunchedEffect(authState) {
         when (val state = authState) {
             AuthState.SignedIn -> {
-                analyticsManager.logLogin(if (phoneNumber.isNotBlank()) "phone" else "google")
+                analyticsManager.logLogin(authMethodUsed ?: "unknown")
                 currentUser?.let { analyticsManager.setUserId(it.uid) }
                 onLoginSuccess(isNewUser)
             }
@@ -294,6 +311,7 @@ fun LoginScreen(
                         keyboardActions = KeyboardActions(
                             onDone = {
                                 if (verificationCode.isNotBlank()) {
+                                    authMethodUsed = "phone"
                                     viewModel.confirmCode(verificationCode)
                                 }
                             }
@@ -307,7 +325,10 @@ fun LoginScreen(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Button(
-                        onClick = { viewModel.confirmCode(verificationCode) },
+                        onClick = {
+                            authMethodUsed = "phone"
+                            viewModel.confirmCode(verificationCode)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)

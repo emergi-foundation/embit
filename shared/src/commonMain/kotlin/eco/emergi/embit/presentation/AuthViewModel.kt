@@ -39,7 +39,9 @@ class AuthViewModel(
     private val _uiState = MutableStateFlow<AuthUiState>(AuthUiState.Initial)
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
-    private val _authState = MutableStateFlow<AuthState>(AuthState.Unauthenticated)
+    // Starts at Loading, not Unauthenticated: a freshly constructed ViewModel must not look
+    // "signed out" merely because restoreSession() (launched below) hasn't resolved yet.
+    private val _authState = MutableStateFlow<AuthState>(AuthState.Loading)
     val authState: StateFlow<AuthState> = _authState.asStateFlow()
 
     private val _currentUser = MutableStateFlow<User?>(null)
@@ -48,21 +50,47 @@ class AuthViewModel(
     private val _isNewUser = MutableStateFlow(false)
     val isNewUser: StateFlow<Boolean> = _isNewUser.asStateFlow()
 
+    // Guards completeFirebaseSignIn() against exchanging twice for the same Firebase user:
+    // confirmCode()/signInWithGoogle() call it directly on their own success, and phone
+    // auto-verification (onVerificationCompleted, with no confirmCode() call at all) can only
+    // be observed via observeFirebaseAuthState() below — both paths funnel through the same
+    // guard rather than duplicating "did we already exchange" bookkeeping.
+    private var exchangedForUid: String? = null
+
     init {
         observeFirebaseAuthState()
         observeSignedOut()
+        restoreSession()
     }
 
     /**
-     * Keeps [currentUser] in sync with Firebase-level auth state (e.g. phone auto-verification,
-     * which signs in without going through [confirmCode], or an already-signed-in Firebase
-     * session on app relaunch). Does not re-trigger the emrgi exchange on its own.
+     * Validates any bearer already in [eco.emergi.embit.platform.TokenStore] against the
+     * backend (`GET /api/v1/me` via [EmrgiSessionRepository.restoreSession]) instead of
+     * trusting it blindly, and moves [authState] to the outcome. No stored bearer resolves to
+     * [AuthState.Unauthenticated] without any network call.
+     */
+    private fun restoreSession() {
+        viewModelScope.launch {
+            sessionRepository.restoreSession()?.let { restored ->
+                _authState.value = restored
+            }
+        }
+    }
+
+    /**
+     * Keeps [currentUser] in sync with Firebase-level auth state, and triggers the emrgi
+     * exchange for an Authenticated user who got there without [confirmCode] or
+     * [signInWithGoogle] ever being called — namely phone auto-verification
+     * (`onVerificationCompleted`, which signs in directly via Firebase with no SMS code to
+     * confirm). [completeFirebaseSignIn]'s `exchangedForUid` guard makes this safe to call
+     * unconditionally here even when the explicit flows already triggered it themselves.
      */
     private fun observeFirebaseAuthState() {
         viewModelScope.launch {
             observeAuthStateUseCase().collect { state ->
                 if (state is AuthState.Authenticated) {
                     _currentUser.value = state.user
+                    completeFirebaseSignIn(state.user)
                 }
             }
         }
@@ -75,6 +103,7 @@ class AuthViewModel(
     private fun observeSignedOut() {
         viewModelScope.launch {
             signedOutSignal.events.collect {
+                exchangedForUid = null
                 _authState.value = AuthState.Unauthenticated
                 _currentUser.value = null
             }
@@ -131,6 +160,9 @@ class AuthViewModel(
      * (`POST /auth/firebase/exchange`) and move [authState] to the outcome.
      */
     private suspend fun completeFirebaseSignIn(user: User) {
+        if (exchangedForUid == user.uid) return
+        exchangedForUid = user.uid
+
         _currentUser.value = user
 
         val idToken = authRepository.getIdToken()
@@ -141,10 +173,14 @@ class AuthViewModel(
 
         when (val state = sessionRepository.exchange(idToken, deviceIdentity.getOrCreateDeviceId())) {
             AuthState.SignedIn -> {
-                _authState.value = state
-                _uiState.value = AuthUiState.Success("Signed in successfully")
+                // isNewUser is set before authState/uiState flip to their "signed in" value:
+                // a collector reacting to either of those (e.g. LoginScreen's
+                // LaunchedEffect(authState) reading isNewUser to decide where to navigate) must
+                // never observe a stale/default isNewUser for a split second.
                 _isNewUser.value = isNewUserUseCase()
                 initializeDefaultPreferences()
+                _authState.value = state
+                _uiState.value = AuthUiState.Success("Signed in successfully")
             }
             is AuthState.NotAMember -> {
                 _authState.value = state
@@ -162,17 +198,23 @@ class AuthViewModel(
     }
 
     /**
-     * The user chose to use the app without a Firebase/emrgi account. Never touches the
-     * network: [IAuthRepository.continueLocalOnly] is a local-only state transition.
+     * The user chose to use the app without a Firebase/emrgi account: signs out of Firebase
+     * ([IAuthRepository.continueLocalOnly]) and clears any stored emrgi bearer
+     * ([EmrgiSessionRepository.clearSession]) so a prior sign-in doesn't leave a stale session
+     * (and, for anyone observing Firebase auth state, a stale "authenticated" signal) behind.
+     * Neither step makes an HTTP request.
      */
     fun continueLocalOnly() {
         authRepository.continueLocalOnly()
+        viewModelScope.launch { sessionRepository.clearSession() }
+        exchangedForUid = null
         _authState.value = AuthState.Unauthenticated
         _currentUser.value = null
     }
 
     /**
-     * Sign out the current user
+     * Sign out the current user: Firebase sign-out plus clearing the emrgi bearer (and its
+     * cached Ktor Auth token) so the very next request carries no Authorization header.
      */
     fun signOut() {
         viewModelScope.launch {
@@ -180,6 +222,8 @@ class AuthViewModel(
 
             signOutUseCase()
                 .onSuccess {
+                    sessionRepository.clearSession()
+                    exchangedForUid = null
                     _authState.value = AuthState.Unauthenticated
                     _currentUser.value = null
                     _uiState.value = AuthUiState.Success("Signed out successfully")

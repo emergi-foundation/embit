@@ -120,4 +120,51 @@ class EmrgiSessionRepositoryTest {
         // does at startup regardless of sign-in state) must not touch the network.
         buildRepo(engine)
     }
+
+    @Test
+    fun `restoreSession with no stored bearer returns Unauthenticated without an HTTP request`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val engine = MockEngine { fail("no HTTP request should be made when there is no stored bearer") }
+            val (repo, _) = buildRepo(engine)
+
+            assertEquals(AuthState.Unauthenticated, repo.restoreSession())
+        }
+
+    @Test
+    fun `restoreSession with a stored bearer that GET slash me accepts returns SignedIn`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var requestedPath: String? = null
+            val engine = MockEngine { request ->
+                requestedPath = request.url.encodedPath
+                respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+            }
+            val tokenStore = FakeTokenStore(initialToken = "stored-bearer")
+            val (repo, _) = buildRepo(engine, tokenStore)
+
+            assertEquals(AuthState.SignedIn, repo.restoreSession())
+            assertEquals("/api/v1/me", requestedPath)
+            assertEquals("stored-bearer", tokenStore.getToken())
+        }
+
+    @Test
+    fun `restoreSession with a stale stored bearer clears it and returns Unauthenticated`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val engine = MockEngine { respond(content = "", status = HttpStatusCode.Unauthorized) }
+            val tokenStore = FakeTokenStore(initialToken = "stale-bearer")
+            val (repo, _) = buildRepo(engine, tokenStore)
+
+            assertEquals(AuthState.Unauthenticated, repo.restoreSession())
+            assertNull(tokenStore.getToken())
+        }
+
+    @Test
+    fun `clearSession clears the stored bearer without making an HTTP request`() = runTest(UnconfinedTestDispatcher()) {
+        val engine = MockEngine { fail("clearSession must never make an HTTP request") }
+        val tokenStore = FakeTokenStore(initialToken = "session-abc")
+        val (repo, _) = buildRepo(engine, tokenStore)
+
+        repo.clearSession()
+
+        assertNull(tokenStore.getToken())
+    }
 }

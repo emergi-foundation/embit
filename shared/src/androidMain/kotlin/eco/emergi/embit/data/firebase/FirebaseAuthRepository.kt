@@ -166,8 +166,12 @@ class FirebaseAuthRepository(
     }
 
     override fun continueLocalOnly() {
-        // No persisted state needed: simply never calling startPhoneVerification/signInWithGoogle
-        // (and never exchanging a session) keeps the app in local-only mode.
+        // Must actually sign out of Firebase: a prior phone/Google sign-in (e.g. the user
+        // chose local-only after landing on AuthState.NotAMember) would otherwise leave
+        // Firebase reporting AuthState.Authenticated, which would make AppStateManager treat
+        // the user as signed in and trigger sync even in local-only mode.
+        pendingVerificationId = null
+        firebaseAuth.signOut()
     }
 
     override suspend fun getCurrentUser(): User? {
