@@ -33,7 +33,7 @@ base64 -w 0 embit-release.jks > keystore-base64.txt
 
 **KEYSTORE_PASSWORD**
 ```
-Value: embit2024secure!
+Value: <stored only in the GitHub secret of the same name and your password manager; never write it here>
 ```
 
 **KEY_ALIAS**
@@ -43,7 +43,7 @@ Value: embit-release
 
 **KEY_PASSWORD**
 ```
-Value: embit2024secure!
+Value: <stored only in the GitHub secret of the same name and your password manager; never write it here>
 ```
 
 ### 3. Add Firebase Production Secret
@@ -493,9 +493,9 @@ Local production build (if needed):
 ```bash
 # Set environment variables
 export KEYSTORE_FILE=embit-release.jks
-export KEYSTORE_PASSWORD=embit2024secure!
+export KEYSTORE_PASSWORD="<from your password manager>"   # never commit the real value
 export KEY_ALIAS=embit-release
-export KEY_PASSWORD=embit2024secure!
+export KEY_PASSWORD="<from your password manager>"        # never commit the real value
 
 # Build AAB
 ./gradlew :androidApp:bundleProductionRelease

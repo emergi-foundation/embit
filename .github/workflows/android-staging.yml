@@ -46,7 +46,16 @@ jobs:
         run: ./gradlew shared:testDebug --stacktrace
         continue-on-error: false
 
+      # Staging is a release-candidate channel: a missing SENTRY_DSN_STAGING fails the build
+      # rather than silently shipping a build that never reports crashes.
+      - name: Check SENTRY_DSN_STAGING
+        env:
+          SENTRY_DSN_STAGING: ${{ secrets.SENTRY_DSN_STAGING }}
+        run: bash scripts/check_required_secret.sh SENTRY_DSN_STAGING "$SENTRY_DSN_STAGING" fail
+
       - name: Build Staging Debug APK
+        env:
+          SENTRY_DSN_STAGING: ${{ secrets.SENTRY_DSN_STAGING }}
         run: ./gradlew :androidApp:assembleStagingDebug --stacktrace
 
       - name: Upload Staging APK
