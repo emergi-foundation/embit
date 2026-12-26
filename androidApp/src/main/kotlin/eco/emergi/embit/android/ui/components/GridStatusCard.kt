@@ -85,6 +85,14 @@ fun GridStatusCard(
                 }
             }
 
+            if (gridStatus.isSample) {
+                Text(
+                    text = "Sample data - not a live grid reading",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
             HorizontalDivider()
 
             // Charging Recommendation
