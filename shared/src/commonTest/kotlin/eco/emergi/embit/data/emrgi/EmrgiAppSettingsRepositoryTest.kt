@@ -1205,4 +1205,110 @@ class EmrgiAppSettingsRepositoryTest {
                 "B's cache must hold none of A's edit"
             )
         }
+
+    // --- EMBIT-A20: a flush is bound to the bearer it started under, not just activeMemberKey -----
+
+    @Test
+    fun `a flush never PUTs under a different member's bearer even when tokenFlow conflates the switch`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val tokenStore = FakeTokenStore(initialToken = "member-a-token")
+            val authRepository = FakeAuthRepository(currentUser = User(uid = "member-a"))
+            val syncStateStore = FakeSyncStateStore()
+            var putCount = 0
+            val gate = CompletableDeferred<Unit>()
+            val reachedGet = CompletableDeferred<Unit>()
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> {
+                        reachedGet.complete(Unit)
+                        gate.await() // delays member A's baseline GET, triggered by the flush below
+                        respond(encode(AppSettingsWire(updatedAt = 1)), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    HttpMethod.Put -> {
+                        putCount++
+                        respond(encode(decodeBody(request).copy(updatedAt = 2)), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            // The repository's own tokenFlow collector (launched in its init block) runs on this
+            // dispatcher - a StandardTestDispatcher never runs a queued coroutine until the test
+            // explicitly advances it, which this test deliberately never does before the member
+            // switch below. That reproduces the residual exactly: tokenStore.clear() and
+            // tokenStore.saveToken("member-b-token") both land on the underlying StateFlow before
+            // the collector coroutine ever starts, so - a StateFlow being conflated - it would only
+            // ever observe the latest value (B's token), never the intermediate null, if it ran at
+            // all during this test.
+            val repository = buildRepository(
+                engine,
+                tokenStore = tokenStore,
+                syncStateStore = syncStateStore,
+                authRepository = authRepository,
+                dispatcher = StandardTestDispatcher(testScheduler)
+            )
+
+            // Member A edits with no baseline cached yet, so the flush this triggers must fetch
+            // one - that fetch is the gated GET above. This runs on the test's own (Unconfined)
+            // dispatcher, not the repository's StandardTestDispatcher scope above.
+            val editJob = launch { repository.updateTheme("dark") }
+            reachedGet.await()
+
+            // B signs in before A's delayed baseline GET resolves, and before the repository's
+            // tokenFlow collector ever gets to run (no advanceUntilIdle() call here).
+            tokenStore.clear()
+            authRepository.currentUser = User(uid = "member-b")
+            tokenStore.saveToken("member-b-token")
+
+            gate.complete(Unit) // A's delayed GET now lands, after the (conflated) member switch
+            editJob.join()
+
+            assertEquals(0, putCount, "A's flush must abort - its bearer no longer matches once B signed in")
+            assertEquals(
+                "system",
+                repository.getUserPreferences().getOrNull()!!.theme,
+                "B's view must hold none of A's edit, even though the tokenFlow collector never observed the intermediate null"
+            )
+        }
+
+    // --- EMBIT-A20: the reactive tokenFlow collector itself also catches a conflated switch --------
+
+    @Test
+    fun `an already-subscribed collector resets on a direct non-null to non-null token jump`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val memberADoc = AppSettingsWire(preferences = UserPreferencesWire(location = "ERCOT"), updatedAt = 5)
+            val tokenStore = FakeTokenStore(initialToken = "member-a-token")
+            val authRepository = FakeAuthRepository(currentUser = User(uid = "member-a"))
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> respond(encode(memberADoc), HttpStatusCode.OK, jsonHeaders)
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine, tokenStore = tokenStore, authRepository = authRepository)
+
+            val emissions = mutableListOf<UserPreferences>()
+            val baselineEmitted = CompletableDeferred<Unit>()
+            val resetEmitted = CompletableDeferred<Unit>()
+            val job = launch {
+                repository.observeUserPreferences().collect {
+                    emissions.add(it)
+                    if (it.location == "ERCOT") baselineEmitted.complete(Unit)
+                    if (it.location == "CAISO_NORTH" && baselineEmitted.isCompleted) resetEmitted.complete(Unit)
+                }
+            }
+            baselineEmitted.await()
+
+            // B signs in directly - no observed null in between, but a genuinely different token
+            // string for a genuinely different account - with no getter call following.
+            authRepository.currentUser = User(uid = "member-b")
+            tokenStore.saveToken("member-b-token")
+            resetEmitted.await() // confirms the reset reached this collector, without asserting on timing
+
+            assertEquals(
+                "CAISO_NORTH",
+                emissions.last().location,
+                "the already-subscribed collector must reset on a direct non-null token jump to a different account"
+            )
+            job.cancel()
+        }
 }
