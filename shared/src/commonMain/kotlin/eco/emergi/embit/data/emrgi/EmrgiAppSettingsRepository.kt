@@ -52,6 +52,7 @@ class EmrgiAppSettingsRepository(
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val mutex = Mutex()
+    private val flushMutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
 
     private var loaded = false
@@ -76,26 +77,43 @@ class EmrgiAppSettingsRepository(
     }
 
     override suspend fun updateLocation(location: String): Result<Unit> =
-        updatePreferences { it.copy(location = location) }
+        applyPreferencesPatch(PreferencesPatch(location = location))
 
     override suspend fun updateEnergyProduct(energyProduct: EnergyProduct): Result<Unit> =
-        updatePreferences { it.copy(energyProductType = energyProduct.type) }
+        applyPreferencesPatch(PreferencesPatch(energyProductType = energyProduct.type))
 
     override suspend fun updateNotificationsEnabled(enabled: Boolean): Result<Unit> =
-        updatePreferences { it.copy(notificationsEnabled = enabled) }
+        applyPreferencesPatch(PreferencesPatch(notificationsEnabled = enabled))
 
     override suspend fun updateOptimalChargingEnabled(enabled: Boolean): Result<Unit> =
-        updatePreferences { it.copy(optimalChargingEnabled = enabled) }
+        applyPreferencesPatch(PreferencesPatch(optimalChargingEnabled = enabled))
 
     override suspend fun updateTheme(theme: String): Result<Unit> =
-        updatePreferences { it.copy(theme = theme) }
+        applyPreferencesPatch(PreferencesPatch(theme = theme))
 
     override suspend fun updateHighContrastMode(enabled: Boolean): Result<Unit> =
-        updatePreferences { it.copy(highContrastMode = enabled) }
+        applyPreferencesPatch(PreferencesPatch(highContrastMode = enabled))
 
-    private suspend fun updatePreferences(mutate: (UserPreferences) -> UserPreferences): Result<Unit> {
-        val current = getUserPreferences().getOrElse { UserPreferences(userId = "") }
-        return saveUserPreferences(mutate(current))
+    /**
+     * Records [patch] as an explicit field SET - unlike [applyLocalEdit], it never diffs against a
+     * baseline snapshot, so setting a field to a value that happens to equal its default (or the
+     * server's current value) is still recorded as dirty rather than silently dropped. Building
+     * the patch directly (instead of reading the current document and diffing the result) also
+     * means a single-field update can never mark any other field as locally edited, even if a
+     * background refresh is racing concurrently.
+     */
+    private suspend fun applyPreferencesPatch(patch: PreferencesPatch): Result<Unit> {
+        mutex.withLock {
+            loadIfNeededLocked()
+            dirtyCache = dirtyCache.copy(
+                keys = dirtyCache.keys + SettingsKey.PREFERENCES,
+                preferences = mergePatch(dirtyCache.preferences, patch)
+            )
+            generation += 1
+            persistDirty(dirtyCache)
+            visibleFlow.value = mergeServerWithDirty(serverDocCache ?: AppSettingsWire(), dirtyCache)
+        }
+        return attemptFlush()
     }
 
     // --- ISyncSettingsRepository ---------------------------------------------------------------
@@ -136,11 +154,18 @@ class EmrgiAppSettingsRepository(
         return mutex.withLock { mergeServerWithDirty(serverDocCache ?: AppSettingsWire(), dirtyCache) }
     }
 
-    /** Loads the cache (and kicks off a refresh) once per new collector, then follows the live
-     * [visibleFlow] - so a cold [observeUserPreferences]/[getAnalyticsConsent] subscriber sees the
-     * cache/server value instead of being stuck on [AppSettingsWire]'s in-memory defaults. */
+    /**
+     * Loads the cache once per new collector and follows the live [visibleFlow] from there - so a
+     * cold [observeUserPreferences]/[getAnalyticsConsent] subscriber's first emission is always
+     * the cached document (or defaults, plus any already-dirty local edit, if the cache is empty)
+     * rather than blocking on the network: [ensureLoaded] never makes a request, and the baseline
+     * fetch this triggers via [maybeRefreshInBackground] always runs in [scope], never on the
+     * collector itself - unlike [currentView], which a caller needing a real baseline (not just an
+     * immediate, possibly-stale emission) can still await.
+     */
     private fun observeView(): Flow<AppSettingsWire> = flow {
-        currentView()
+        ensureLoaded()
+        maybeRefreshInBackground()
         emitAll(visibleFlow)
     }
 
@@ -166,6 +191,13 @@ class EmrgiAppSettingsRepository(
     private suspend fun maybeRefresh() {
         if (tokenStore.getToken() == null) return
         if (serverDocCache == null) fetchAndStore() else scheduleBackgroundRefresh()
+    }
+
+    /** Like [maybeRefresh], but never blocks on the network even when the cache is empty - used by
+     * [observeView] so a cold Flow collector's first emission never waits on a baseline fetch. */
+    private suspend fun maybeRefreshInBackground() {
+        if (tokenStore.getToken() == null) return
+        scheduleBackgroundRefresh()
     }
 
     private suspend fun fetchAndStore() {
@@ -208,9 +240,19 @@ class EmrgiAppSettingsRepository(
 
     // --- Flush: PUT the merged document, merging on a 409 and retrying once ----------------------
 
+    /**
+     * Serialized by [flushMutex] so two overlapping callers (e.g. a sync run's [retryPendingWrites]
+     * racing an edit's own flush) never both PUT the same baseline `updated_at`: the second caller
+     * waits for the first to finish, then re-reads [dirtyCache] - finding nothing left to flush if
+     * the first call already committed it.
+     */
     private suspend fun attemptFlush(): Result<Unit> {
         if (tokenStore.getToken() == null) return Result.success(Unit)
         ensureLoaded()
+        return flushMutex.withLock { doFlush() }
+    }
+
+    private suspend fun doFlush(): Result<Unit> {
         val (dirty, attemptGen, cachedServer) = mutex.withLock { Triple(dirtyCache, generation, serverDocCache) }
         if (dirty.keys.isEmpty()) return Result.success(Unit)
 
@@ -233,13 +275,19 @@ class EmrgiAppSettingsRepository(
         }
     }
 
-    /** Only clears the dirty cache when no newer local edit raced ahead of this flush (see
-     * [applyFetchedDoc]); otherwise the newer edit stays dirty for the next flush attempt. */
+    /**
+     * Only clears the dirty cache when no newer local edit raced ahead of this flush (see
+     * [applyFetchedDoc]); otherwise the newer edit stays dirty for the next flush attempt.
+     * Bumps [generation] on a successful commit so a GET that started before this PUT - and so
+     * captured a now-stale generation - is discarded by [applyFetchedDoc] if it lands late,
+     * instead of overwriting the document this flush just committed.
+     */
     private suspend fun finishFlush(serverResult: AppSettingsWire, attemptGen: Int): Result<Unit> {
         mutex.withLock {
             if (generation != attemptGen) return@withLock
             serverDocCache = serverResult
             dirtyCache = DirtyEdits()
+            generation += 1
             persistServerDoc(serverResult)
             persistDirty(dirtyCache)
             visibleFlow.value = serverResult

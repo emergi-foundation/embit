@@ -169,13 +169,21 @@ class EmrgiAppSettingsRepositoryTest {
         }
         val repository = buildRepository(engine)
 
-        assertFalse(repository.getAnalyticsConsent().first().analyticsEnabled)
+        // Cache-first: the live collector's first emission is the (empty-cache) default; the
+        // background fetch's result follows as the second, since the GET above resolves
+        // synchronously here - a one-shot `.first()` would only ever see the default.
+        val emissions = mutableListOf<AnalyticsConsent>()
+        val job = launch { repository.getAnalyticsConsent().collect { emissions.add(it) } }
+        assertEquals(2, emissions.size)
+        assertFalse(emissions.last().analyticsEnabled)
+
         repository.updateAnalyticsConsent(AnalyticsConsent(analyticsEnabled = true))
 
         assertEquals(1, puts.size)
         assertEquals(40L, puts[0].updatedAt)
         assertTrue(puts[0].analyticsConsent.analyticsEnabled)
-        assertTrue(repository.getAnalyticsConsent().first().analyticsEnabled)
+        assertTrue(emissions.last().analyticsEnabled)
+        job.cancel()
     }
 
     // --- 409 merge-and-retry-once ------------------------------------------------------------------
@@ -459,12 +467,85 @@ class EmrgiAppSettingsRepositoryTest {
             repository.updateTheme("dark")
 
             assertEquals(2, putCount, "one conflicting PUT, one successful retry - no second 409")
-            // The warm-up GET; updateTheme's own internal read-then-mutate (it must read the
-            // current preferences before changing just `theme`) kicks off its own background
-            // refresh; and the refetch after the 409 - three in total.
-            assertEquals(3, getCount)
+            // The warm-up GET, plus the refetch after the 409 - two in total. updateTheme builds
+            // its patch directly from the field it touches, so it never needs its own read.
+            assertEquals(2, getCount)
             assertFalse(repository.getUserPreferences().getOrNull()!!.notificationsEnabled)
             assertEquals("dark", repository.getUserPreferences().getOrNull()!!.theme)
+        }
+
+    // --- Dirty edits are explicit field SETs, not value diffs against a baseline --------------------
+
+    @Test
+    fun `theme set to the default value in local-only mode survives a later server value`() =
+        runTest(UnconfinedTestDispatcher()) {
+            // "system" is UserPreferencesWire's own default for `theme` - chosen deliberately so a
+            // diff-against-baseline implementation would (wrongly) see "no change" and drop the edit.
+            val serverDoc = AppSettingsWire(preferences = UserPreferencesWire(theme = "dark", location = "PJM"), updatedAt = 5)
+            val tokenStore = FakeTokenStore(initialToken = null)
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> respond(encode(serverDoc), HttpStatusCode.OK, jsonHeaders)
+                    HttpMethod.Put -> respond(encode(decodeBody(request).copy(updatedAt = 6)), HttpStatusCode.OK, jsonHeaders)
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine, tokenStore = tokenStore)
+
+            // Local-only edit, before ever signing in: explicitly sets `theme` to its own default.
+            repository.updateTheme("system")
+            assertEquals("system", repository.getUserPreferences().getOrNull()!!.theme)
+
+            tokenStore.saveToken("token") // sign in: reveals the server's real document (theme = dark)
+            repository.retryPendingWrites()
+
+            val afterSignIn = repository.getUserPreferences().getOrNull()!!
+            assertEquals("system", afterSignIn.theme, "the explicit local edit survives even though it equals the default")
+            assertEquals("PJM", afterSignIn.location, "the server's untouched field still applies")
+        }
+
+    @Test
+    fun `updateTheme never marks the untouched location field as locally edited`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val initialDoc = AppSettingsWire(preferences = UserPreferencesWire(location = "CAISO", theme = "system"), updatedAt = 1)
+            // The other device changes `location` - a sibling field in the same `preferences`
+            // section - while this device's own PUT (for `theme` only) is in flight.
+            val serverAfterOtherDeviceEdit = initialDoc.copy(
+                preferences = initialDoc.preferences.copy(location = "ERCOT"),
+                updatedAt = 2
+            )
+            var serverState = initialDoc
+            var putCount = 0
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> respond(encode(serverState), HttpStatusCode.OK, jsonHeaders)
+                    HttpMethod.Put -> {
+                        putCount++
+                        val body = decodeBody(request)
+                        if (putCount == 1) {
+                            serverState = serverAfterOtherDeviceEdit
+                            respond("conflict", HttpStatusCode.Conflict)
+                        } else {
+                            assertEquals("ERCOT", body.preferences.location, "the other device's change to the untouched field survives")
+                            assertEquals("dark", body.preferences.theme, "this device's own edit survives")
+                            serverState = body.copy(updatedAt = 3)
+                            respond(encode(serverState), HttpStatusCode.OK, jsonHeaders)
+                        }
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine)
+
+            repository.getUserPreferences() // warms the cache with initialDoc
+            repository.updateTheme("dark") // touches only `theme`
+
+            assertEquals(2, putCount, "one conflicting PUT, one successful retry - no second 409")
+            val after = repository.getUserPreferences().getOrNull()!!
+            // If updateTheme had wrongly marked `location` dirty too, the merge after the refetch
+            // would have kept this device's stale "CAISO" instead of the other device's "ERCOT".
+            assertEquals("ERCOT", after.location, "never locally dirtied, so the other device's change applies")
+            assertEquals("dark", after.theme)
         }
 
     // --- Race: a slow background refresh must not clobber a newer local edit ------------------------
@@ -516,5 +597,156 @@ class EmrgiAppSettingsRepositoryTest {
             repository.getSyncSettings().getOrNull()!!.autoSyncEnabled,
             "the stale refetch's sync value must never have overwritten the cache"
         )
+    }
+
+    // --- Flush atomicity ------------------------------------------------------------------------
+
+    @Test
+    fun `overlapping flush attempts never both PUT - the second finds nothing left dirty`() = runTest(UnconfinedTestDispatcher()) {
+        var serverState = AppSettingsWire(updatedAt = 1)
+        var putCount = 0
+        val putGate = CompletableDeferred<Unit>()
+        val engine = MockEngine { request ->
+            when (request.method) {
+                HttpMethod.Get -> respond(encode(serverState), HttpStatusCode.OK, jsonHeaders)
+                HttpMethod.Put -> {
+                    putCount++
+                    putGate.await() // holds the first flush's PUT in flight so a second can race it
+                    serverState = decodeBody(request).copy(updatedAt = serverState.updatedAt + 1)
+                    respond(encode(serverState), HttpStatusCode.OK, jsonHeaders)
+                }
+                else -> error("unexpected ${request.method}")
+            }
+        }
+        val repository = buildRepository(engine)
+        repository.getSyncSettings() // warms the cache
+
+        val job1 = launch { repository.saveSyncSettings(SyncSettings(autoSyncEnabled = false)) }
+        // job1's PUT is now parked on putGate; a second, overlapping flush attempt must not race it.
+        val job2 = launch { repository.retryPendingWrites() }
+
+        putGate.complete(Unit)
+        job1.join()
+        job2.join()
+
+        assertEquals(1, putCount, "the second overlapping flush must wait, then find nothing left dirty")
+        assertFalse(repository.getSyncSettings().getOrNull()!!.autoSyncEnabled)
+    }
+
+    @Test
+    fun `a committed flush bumps the generation so a late GET is discarded`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val initialDoc = AppSettingsWire(sync = SyncSettings(autoSyncEnabled = true), updatedAt = 1)
+            var online = false
+            var serverState = initialDoc
+            val gate = CompletableDeferred<Unit>()
+            val reachedSecondGet = CompletableDeferred<Unit>()
+            var getCount = 0
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> {
+                        getCount++
+                        if (getCount == 2) {
+                            reachedSecondGet.complete(Unit)
+                            gate.await()
+                            respond(encode(initialDoc), HttpStatusCode.OK, jsonHeaders) // stale: predates the PUT below
+                        } else {
+                            respond(encode(serverState), HttpStatusCode.OK, jsonHeaders)
+                        }
+                    }
+                    HttpMethod.Put -> {
+                        if (!online) throw IllegalStateException("offline")
+                        serverState = decodeBody(request).copy(updatedAt = serverState.updatedAt + 1)
+                        respond(encode(serverState), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine, dispatcher = Dispatchers.Unconfined)
+
+            repository.getSyncSettings() // GET #1: warms the cache
+            repository.saveSyncSettings(SyncSettings(autoSyncEnabled = false)) // offline: PUT fails, stays dirty
+
+            repository.getSyncSettings() // GET #2: captures the dirty edit's generation, then is delayed
+            reachedSecondGet.await()
+
+            online = true
+            repository.retryPendingWrites() // the dirty edit's PUT now succeeds and commits
+
+            gate.complete(Unit) // the stale GET #2 - captured before this commit - lands late
+
+            assertFalse(
+                repository.getSyncSettings().getOrNull()!!.autoSyncEnabled,
+                "the committed flush must survive a GET that started before it but resolves after it"
+            )
+        }
+
+    // --- Cache-first reads: even an empty cache emits before the network replies ------------------
+
+    @Test
+    fun `observeUserPreferences emits defaults immediately, then the delayed fetch`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val serverDoc = AppSettingsWire(preferences = UserPreferencesWire(location = "ERCOT"), updatedAt = 9)
+            val gate = CompletableDeferred<Unit>()
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> {
+                        gate.await() // delay the response so the first emission can be observed before it
+                        respond(encode(serverDoc), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine, dispatcher = Dispatchers.Unconfined)
+
+            val emissions = mutableListOf<UserPreferences>()
+            val job = launch { repository.observeUserPreferences().collect { emissions.add(it) } }
+
+            assertEquals(1, emissions.size, "the first emission must land before the network reply")
+            assertEquals("CAISO_NORTH", emissions.first().location, "defaults, since the cache is empty and the fetch hasn't resolved yet")
+
+            gate.complete(Unit)
+
+            assertEquals(2, emissions.size)
+            assertEquals("ERCOT", emissions.last().location)
+            job.cancel()
+        }
+
+    @Test
+    fun `an empty cache's first emission still includes a dirty local edit`() = runTest(UnconfinedTestDispatcher()) {
+        val serverDoc = AppSettingsWire(preferences = UserPreferencesWire(location = "ERCOT"), updatedAt = 9)
+        val gate = CompletableDeferred<Unit>()
+        val tokenStore = FakeTokenStore(initialToken = null) // local-only, for the dirty edit below
+        val syncStateStore = FakeSyncStateStore()
+        val engine = MockEngine { request ->
+            when (request.method) {
+                HttpMethod.Get -> {
+                    gate.await()
+                    respond(encode(serverDoc), HttpStatusCode.OK, jsonHeaders)
+                }
+                HttpMethod.Put -> respond(encode(decodeBody(request).copy(updatedAt = 10)), HttpStatusCode.OK, jsonHeaders)
+                else -> error("unexpected ${request.method}")
+            }
+        }
+        val warmUp = buildRepository(engine, tokenStore = tokenStore, syncStateStore = syncStateStore, dispatcher = Dispatchers.Unconfined)
+        warmUp.updateTheme("dark") // local-only edit, cached as dirty - no network at all
+
+        tokenStore.saveToken("token") // sign in
+        // A fresh repository instance, as a real cold app-restart would create, reading the same cache.
+        val repository = buildRepository(engine, tokenStore = tokenStore, syncStateStore = syncStateStore, dispatcher = Dispatchers.Unconfined)
+
+        val emissions = mutableListOf<UserPreferences>()
+        val job = launch { repository.observeUserPreferences().collect { emissions.add(it) } }
+
+        assertEquals(1, emissions.size)
+        assertEquals("dark", emissions.first().theme, "the dirty local edit applies even before the baseline fetch resolves")
+        assertEquals("CAISO_NORTH", emissions.first().location, "still the default - the baseline hasn't been fetched yet")
+
+        gate.complete(Unit)
+
+        assertEquals(2, emissions.size)
+        assertEquals("ERCOT", emissions.last().location)
+        assertEquals("dark", emissions.last().theme, "the local edit still wins over the server's fetched value")
+        job.cancel()
     }
 }
