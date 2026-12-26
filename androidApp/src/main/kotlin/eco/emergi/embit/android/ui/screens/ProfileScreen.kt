@@ -20,9 +20,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import eco.emergi.embit.android.R
-import eco.emergi.embit.android.analytics.AnalyticsManager
+import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.domain.models.AuthState
+import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.usecases.auth.*
+import eco.emergi.embit.platform.DeviceIdentity
+import eco.emergi.embit.platform.SignedOutSignal
 import eco.emergi.embit.presentation.AuthUiState
 import eco.emergi.embit.presentation.AuthViewModel
 import kotlinx.coroutines.launch
@@ -36,7 +39,6 @@ import java.util.*
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
-    analyticsManager: AnalyticsManager,
     onNavigateBack: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -44,27 +46,35 @@ fun ProfileScreen(
 
     // Get use cases from Koin
     val observeAuthStateUseCase: ObserveAuthStateUseCase = koinInject()
-    val signInUseCase: SignInUseCase = koinInject()
-    val signUpUseCase: SignUpUseCase = koinInject()
+    val startPhoneVerificationUseCase: StartPhoneVerificationUseCase = koinInject()
+    val confirmCodeUseCase: ConfirmCodeUseCase = koinInject()
     val signOutUseCase: SignOutUseCase = koinInject()
     val getCurrentUserUseCase: GetCurrentUserUseCase = koinInject()
-    val sendPasswordResetUseCase: SendPasswordResetUseCase = koinInject()
     val signInWithGoogleUseCase: SignInWithGoogleUseCase = koinInject()
     val isNewUserUseCase: IsNewUserUseCase = koinInject()
+    val authRepository: IAuthRepository = koinInject()
+    val sessionRepository: EmrgiSessionRepository = koinInject()
+    val deviceIdentity: DeviceIdentity = koinInject()
+    val signedOutSignal: SignedOutSignal = koinInject()
     val userPreferencesRepository: eco.emergi.embit.domain.repositories.IUserPreferencesRepository = koinInject()
+    val emrgiAnalytics: eco.emergi.embit.data.emrgi.EmrgiAnalytics = koinInject()
 
     // Create ViewModel
     val viewModel = remember(scope) {
         AuthViewModel(
             observeAuthStateUseCase = observeAuthStateUseCase,
-            signInUseCase = signInUseCase,
-            signUpUseCase = signUpUseCase,
+            startPhoneVerificationUseCase = startPhoneVerificationUseCase,
+            confirmCodeUseCase = confirmCodeUseCase,
             signOutUseCase = signOutUseCase,
             getCurrentUserUseCase = getCurrentUserUseCase,
-            sendPasswordResetUseCase = sendPasswordResetUseCase,
             signInWithGoogleUseCase = signInWithGoogleUseCase,
             isNewUserUseCase = isNewUserUseCase,
+            authRepository = authRepository,
+            sessionRepository = sessionRepository,
+            deviceIdentity = deviceIdentity,
+            signedOutSignal = signedOutSignal,
             userPreferencesRepository = userPreferencesRepository,
+            emrgiAnalytics = emrgiAnalytics,
             viewModelScope = scope
         )
     }
@@ -80,10 +90,6 @@ fun ProfileScreen(
     LaunchedEffect(authState) {
         when (authState) {
             is AuthState.Unauthenticated -> {
-                // Log successful sign out
-                analyticsManager.logLogout()
-                // Clear user ID in analytics
-                analyticsManager.setUserId(null)
                 onSignOut()
             }
             else -> {}
@@ -170,7 +176,7 @@ fun ProfileScreen(
                             }
                     )
                 }
-                is AuthState.Authenticated -> {
+                is AuthState.SignedIn -> {
                     currentUser?.let { user ->
                         Column(
                             modifier = Modifier
@@ -338,8 +344,10 @@ fun ProfileScreen(
                         }
                     }
                 }
-                is AuthState.Unauthenticated -> {
-                    // Will be handled by LaunchedEffect
+                is AuthState.Unauthenticated, is AuthState.Authenticated, is AuthState.NotAMember -> {
+                    // Unauthenticated is handled by the LaunchedEffect above; Authenticated
+                    // (Firebase-level) and NotAMember never reach this screen's authState in
+                    // practice, since ProfileScreen is only shown once emrgi-exchange succeeds.
                 }
                 is AuthState.Error -> {
                     Column(

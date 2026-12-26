@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class SyncableBatteryReading(
     val id: Long,
+    val clientUuid: String,
     val userId: String,
     val timestamp: Long, // Unix timestamp in milliseconds
     val voltageMillivolts: Int,
@@ -16,6 +17,7 @@ data class SyncableBatteryReading(
     val temperatureCelsius: Float? = null,
     val batteryPercentage: Int,
     val batteryStateType: String, // "charging", "discharging", "full", "not_charging"
+    val chargingType: String? = null, // "AC"/"USB"/"WIRELESS"/"UNKNOWN", set only while charging
     val deviceId: String, // Unique device identifier
     val syncedAt: Long? = null // When this reading was synced to cloud
 ) {
@@ -30,6 +32,7 @@ data class SyncableBatteryReading(
         ): SyncableBatteryReading {
             return SyncableBatteryReading(
                 id = reading.id,
+                clientUuid = reading.clientUuid,
                 userId = userId,
                 timestamp = reading.timestamp.toEpochMilliseconds(),
                 voltageMillivolts = reading.voltageMillivolts,
@@ -43,6 +46,7 @@ data class SyncableBatteryReading(
                     is BatteryState.NotCharging -> "not_charging"
                     is BatteryState.Unknown -> "unknown"
                 },
+                chargingType = (reading.batteryState as? BatteryState.Charging)?.chargingType?.name,
                 deviceId = deviceId,
                 syncedAt = null
             )
@@ -81,7 +85,8 @@ data class DeviceInfo(
     val deviceModel: String,
     val osVersion: String,
     val appVersion: String,
-    val lastActiveTimestamp: Long
+    val lastActiveTimestamp: Long,
+    val manufacturer: String = ""
 )
 
 /**

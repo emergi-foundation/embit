@@ -8,7 +8,8 @@ CREATE TABLE IF NOT EXISTS BatteryReading (
     batteryPercentage INTEGER NOT NULL,
     batteryState TEXT NOT NULL,
     chargingType TEXT,
-    syncedAt INTEGER
+    syncedAt INTEGER,
+    clientUuid TEXT
 );
 
 -- Index on timestamp for efficient time-range queries
@@ -20,6 +21,9 @@ CREATE INDEX IF NOT EXISTS idx_battery_reading_state ON BatteryReading(batterySt
 -- Index on syncedAt for efficient unsynced queries
 CREATE INDEX IF NOT EXISTS idx_battery_reading_synced ON BatteryReading(syncedAt);
 
+-- Unique index on the client-generated sync identifier
+CREATE UNIQUE INDEX IF NOT EXISTS idx_battery_reading_client_uuid ON BatteryReading(clientUuid);
+
 -- Insert a battery reading
 insertReading:
 INSERT INTO BatteryReading (
@@ -30,8 +34,9 @@ INSERT INTO BatteryReading (
     batteryPercentage,
     batteryState,
     chargingType,
-    syncedAt
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+    syncedAt,
+    clientUuid
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- Get the most recent reading
 getLatestReading:
@@ -149,4 +154,4 @@ WHERE syncedAt IS NULL;
 markReadingsAsSynced:
 UPDATE BatteryReading
 SET syncedAt = :syncTimestamp
-WHERE id IN :readingIds;
+WHERE clientUuid IN :clientUuids;

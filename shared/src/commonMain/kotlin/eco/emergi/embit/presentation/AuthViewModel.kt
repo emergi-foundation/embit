@@ -1,33 +1,48 @@
 package eco.emergi.embit.presentation
 
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
+import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.domain.models.AuthResult
 import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.models.User
+import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import eco.emergi.embit.domain.usecases.auth.*
+import eco.emergi.embit.platform.DeviceIdentity
+import eco.emergi.embit.platform.SignedOutSignal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
 /**
  * ViewModel for authentication screens.
- * Manages user authentication state and operations.
+ *
+ * Firebase authenticates (phone or Google); a successful Firebase sign-in is exchanged for
+ * an emrgi bearer session via [sessionRepository]. [authState] reflects that emrgi-authoritative
+ * outcome: [AuthState.SignedIn], [AuthState.NotAMember] (local-only, with a join link) or
+ * [AuthState.Unauthenticated] (signed out / never signed in / local-only by choice).
  */
 class AuthViewModel(
     private val observeAuthStateUseCase: ObserveAuthStateUseCase,
-    private val signInUseCase: SignInUseCase,
-    private val signUpUseCase: SignUpUseCase,
+    private val startPhoneVerificationUseCase: StartPhoneVerificationUseCase,
+    private val confirmCodeUseCase: ConfirmCodeUseCase,
     private val signOutUseCase: SignOutUseCase,
     private val getCurrentUserUseCase: GetCurrentUserUseCase,
-    private val sendPasswordResetUseCase: SendPasswordResetUseCase,
     private val signInWithGoogleUseCase: SignInWithGoogleUseCase,
     private val isNewUserUseCase: IsNewUserUseCase,
+    private val authRepository: IAuthRepository,
+    private val sessionRepository: EmrgiSessionRepository,
+    private val deviceIdentity: DeviceIdentity,
+    private val signedOutSignal: SignedOutSignal,
     private val userPreferencesRepository: IUserPreferencesRepository,
+    private val emrgiAnalytics: EmrgiAnalytics,
     private val viewModelScope: CoroutineScope
 ) {
     private val _uiState = MutableStateFlow<AuthUiState>(AuthUiState.Initial)
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
+    // Starts at Loading, not Unauthenticated: a freshly constructed ViewModel must not look
+    // "signed out" merely because restoreSession() (launched below) hasn't resolved yet.
     private val _authState = MutableStateFlow<AuthState>(AuthState.Loading)
     val authState: StateFlow<AuthState> = _authState.asStateFlow()
 
@@ -37,115 +52,216 @@ class AuthViewModel(
     private val _isNewUser = MutableStateFlow(false)
     val isNewUser: StateFlow<Boolean> = _isNewUser.asStateFlow()
 
+    // Set as soon as the corresponding flow *starts* (not once it succeeds), so a phone
+    // auto-verification (onVerificationCompleted, which never calls confirmCode()) is still
+    // attributed to "phone" rather than left unknown.
+    private val _authMethodUsed = MutableStateFlow<String?>(null)
+    val authMethodUsed: StateFlow<String?> = _authMethodUsed.asStateFlow()
+
+    // Guards completeFirebaseSignIn() against exchanging twice for the same Firebase user:
+    // confirmCode()/signInWithGoogle() call it directly on their own success, and phone
+    // auto-verification (onVerificationCompleted, with no confirmCode() call at all) can only
+    // be observed via observeFirebaseAuthState() below — both paths funnel through the same
+    // guard rather than duplicating "did we already exchange" bookkeeping.
+    private var exchangedForUid: String? = null
+
     init {
-        observeAuthState()
+        // observeSignedOut() is started immediately, before the session restore below, so a
+        // 401 on the restore's own GET /api/v1/me (handled generically by EmrgiApiClient,
+        // which fires SignedOutSignal) is guaranteed to already have run its Firebase
+        // sign-out by the time observeFirebaseAuthState() starts watching Firebase state.
+        observeSignedOut()
+        viewModelScope.launch { restoreSessionThenObserveFirebase() }
     }
 
     /**
-     * Observe authentication state changes
+     * Validates any bearer already in [eco.emergi.embit.platform.TokenStore] against the
+     * backend (`GET /api/v1/me` via [EmrgiSessionRepository.restoreSession]) instead of
+     * trusting it blindly, and moves [authState] to the outcome, before starting to observe
+     * Firebase auth state. This ordering is what makes a persisted Firebase user get
+     * exchanged only when no bearer was already stored: when the stored bearer is still
+     * valid, [exchangedForUid] is set from it so the (likely still-Authenticated) Firebase
+     * user observed right afterwards isn't redundantly re-exchanged; when the bearer is
+     * rejected (401), [observeSignedOut] has already signed out of Firebase by this point, so
+     * there is no persisted user left to exchange at all.
      */
-    private fun observeAuthState() {
-        viewModelScope.launch {
-            observeAuthStateUseCase()
-                .catch { error ->
-                    _authState.value = AuthState.Error(
-                        message = error.message ?: "Authentication error",
-                        code = null
-                    )
-                }
-                .collect { state ->
-                    _authState.value = state
-                    _currentUser.value = when (state) {
-                        is AuthState.Authenticated -> state.user
-                        else -> null
-                    }
-                }
+    private suspend fun restoreSessionThenObserveFirebase() {
+        sessionRepository.restoreSession()?.let { restored ->
+            _authState.value = restored
+            if (restored == AuthState.SignedIn) {
+                authRepository.getCurrentUser()?.let { exchangedForUid = it.uid }
+            }
         }
+        observeFirebaseAuthState()
     }
 
     /**
-     * Sign in with email and password
+     * Keeps [currentUser] in sync with Firebase-level auth state, and triggers the emrgi
+     * exchange for an Authenticated user who got there without [confirmCode] or
+     * [signInWithGoogle] ever being called — namely phone auto-verification
+     * (`onVerificationCompleted`, which signs in directly via Firebase with no SMS code to
+     * confirm). [completeFirebaseSignIn]'s `exchangedForUid` guard makes this safe to call
+     * unconditionally here even when the explicit flows already triggered it themselves.
      */
-    fun signIn(email: String, password: String) {
+    private fun observeFirebaseAuthState() {
         viewModelScope.launch {
-            _uiState.value = AuthUiState.Loading
-
-            when (val result = signInUseCase(email, password)) {
-                is AuthResult.Success -> {
-                    _uiState.value = AuthUiState.Success("Signed in successfully")
-                    // Note: Initial sync will be triggered by Android app layer
-                }
-                is AuthResult.Failure -> {
-                    _uiState.value = AuthUiState.Error(result.message)
+            observeAuthStateUseCase().collect { state ->
+                if (state is AuthState.Authenticated) {
+                    _currentUser.value = state.user
+                    completeFirebaseSignIn(state.user)
                 }
             }
         }
     }
 
     /**
-     * Sign up with email and password
+     * Reacts to a 401 on any later emrgi call ([SignedOutSignal], fired by [EmrgiApiClient]):
+     * drop back to signed-out state, and sign out of Firebase too (not just drop the emrgi
+     * bearer) so no other ViewModel observing the still-persisted Firebase user re-exchanges it.
      */
-    fun signUp(email: String, password: String, displayName: String?) {
+    private fun observeSignedOut() {
         viewModelScope.launch {
-            _uiState.value = AuthUiState.Loading
-
-            when (val result = signUpUseCase(email, password, displayName)) {
-                is AuthResult.Success -> {
-                    _uiState.value = AuthUiState.Success("Account created successfully")
-
-                    // Create default user preferences in Firestore
-                    initializeDefaultPreferences()
-                    // Note: Initial sync will be triggered by Android app layer
-                }
-                is AuthResult.Failure -> {
-                    _uiState.value = AuthUiState.Error(result.message)
-                }
+            signedOutSignal.events.collect {
+                exchangedForUid = null
+                _authMethodUsed.value = null
+                authRepository.signOut()
+                _authState.value = AuthState.Unauthenticated
+                _currentUser.value = null
             }
         }
     }
 
     /**
-     * Sign in with Google ID token
+     * Start Firebase phone-number verification: sends an SMS code to [phoneE164].
+     */
+    fun startPhoneVerification(phoneE164: String) {
+        _authMethodUsed.value = "phone"
+        viewModelScope.launch {
+            _uiState.value = AuthUiState.Loading
+
+            startPhoneVerificationUseCase(phoneE164)
+                .onSuccess {
+                    _uiState.value = AuthUiState.Success("Verification code sent")
+                }
+                .onFailure { error ->
+                    _uiState.value = AuthUiState.Error(error.message ?: "Failed to send verification code")
+                }
+        }
+    }
+
+    /**
+     * Confirm the SMS code and, on success, exchange the Firebase ID token for an emrgi session.
+     */
+    fun confirmCode(code: String) {
+        viewModelScope.launch {
+            _uiState.value = AuthUiState.Loading
+
+            when (val result = confirmCodeUseCase(code)) {
+                is AuthResult.Success -> completeFirebaseSignIn(result.user)
+                is AuthResult.Failure -> _uiState.value = AuthUiState.Error(result.message)
+            }
+        }
+    }
+
+    /**
+     * Sign in with a Google ID token and, on success, exchange it for an emrgi session.
      */
     fun signInWithGoogle(idToken: String) {
+        _authMethodUsed.value = "google"
         viewModelScope.launch {
             _uiState.value = AuthUiState.Loading
 
             when (val result = signInWithGoogleUseCase(idToken)) {
-                is AuthResult.Success -> {
-                    _uiState.value = AuthUiState.Success("Signed in with Google successfully")
-
-                    // Check if this is a new user
-                    _isNewUser.value = isNewUserUseCase()
-
-                    // Create default user preferences in Firestore if new user
-                    // (This also initializes preferences for existing users if they don't have any)
-                    initializeDefaultPreferences()
-                    // Note: Initial sync will be triggered by Android app layer
-                }
-                is AuthResult.Failure -> {
-                    _uiState.value = AuthUiState.Error(result.message)
-                }
+                is AuthResult.Success -> completeFirebaseSignIn(result.user)
+                is AuthResult.Failure -> _uiState.value = AuthUiState.Error(result.message)
             }
         }
     }
 
     /**
-     * Clear the new user flag after preferences setup is complete
+     * Firebase authenticated [user]; exchange its ID token for an emrgi bearer session
+     * (`POST /auth/firebase/exchange`) and move [authState] to the outcome. [exchangedForUid]
+     * is recorded only once that exchange reaches an authoritative outcome (SignedIn or
+     * NotAMember), not merely on attempting it: a transient failure (5xx/network, mapped to
+     * [AuthState.Error]) leaves it unset, so a retry for the same uid (e.g. the user tapping
+     * sign-in again) performs the exchange again instead of being silently skipped.
      */
-    fun clearNewUserFlag() {
-        _isNewUser.value = false
+    private suspend fun completeFirebaseSignIn(user: User) {
+        if (exchangedForUid == user.uid) return
+
+        _currentUser.value = user
+        emrgiAnalytics.track(EmrgiAnalytics.LOGIN_REQUESTED)
+
+        val idToken = authRepository.getIdToken()
+        if (idToken == null) {
+            _uiState.value = AuthUiState.Error("Could not obtain an identity token")
+            return
+        }
+
+        when (val state = sessionRepository.exchange(idToken, deviceIdentity.getOrCreateDeviceId())) {
+            AuthState.SignedIn -> {
+                exchangedForUid = user.uid
+                emrgiAnalytics.track(EmrgiAnalytics.LOGIN_COMPLETED)
+                // isNewUser is set before authState/uiState flip to their "signed in" value:
+                // a collector reacting to either of those (e.g. LoginScreen's
+                // LaunchedEffect(authState) reading isNewUser to decide where to navigate) must
+                // never observe a stale/default isNewUser for a split second.
+                _isNewUser.value = isNewUserUseCase()
+                initializeDefaultPreferences()
+                _authState.value = state
+                _uiState.value = AuthUiState.Success("Signed in successfully")
+            }
+            is AuthState.NotAMember -> {
+                exchangedForUid = user.uid
+                _authState.value = state
+                _uiState.value = AuthUiState.Success("Signed in; not yet an emrgi member")
+            }
+            is AuthState.Error -> {
+                _authState.value = state
+                _uiState.value = AuthUiState.Error(state.message)
+            }
+            else -> {
+                _authState.value = AuthState.Unauthenticated
+                _uiState.value = AuthUiState.Error("Sign-in failed")
+            }
+        }
     }
 
     /**
-     * Sign out the current user
+     * The user chose to use the app without a Firebase/emrgi account: signs out of Firebase
+     * ([IAuthRepository.continueLocalOnly]) and clears any stored emrgi bearer
+     * ([EmrgiSessionRepository.clearSession]) so a prior sign-in doesn't leave a stale session
+     * (and, for anyone observing Firebase auth state, a stale "authenticated" signal) behind.
+     * Neither step makes an HTTP request.
+     */
+    fun continueLocalOnly() {
+        authRepository.continueLocalOnly()
+        viewModelScope.launch { sessionRepository.clearSession() }
+        exchangedForUid = null
+        _authMethodUsed.value = null
+        _authState.value = AuthState.Unauthenticated
+        _currentUser.value = null
+    }
+
+    /**
+     * Sign out the current user: Firebase sign-out plus clearing the emrgi bearer (and its
+     * cached Ktor Auth token) so the very next request carries no Authorization header.
      */
     fun signOut() {
         viewModelScope.launch {
             _uiState.value = AuthUiState.Loading
 
+            // Flush while the bearer/consent are still valid, before clearing the session
+            // below - a partial queued batch must go out on sign-out, not be dropped by it.
+            emrgiAnalytics.flush()
+
             signOutUseCase()
                 .onSuccess {
+                    sessionRepository.clearSession()
+                    exchangedForUid = null
+                    _authMethodUsed.value = null
+                    _authState.value = AuthState.Unauthenticated
+                    _currentUser.value = null
                     _uiState.value = AuthUiState.Success("Signed out successfully")
                 }
                 .onFailure { error ->
@@ -157,24 +273,10 @@ class AuthViewModel(
     }
 
     /**
-     * Send password reset email
+     * Clear the new user flag after preferences setup is complete
      */
-    fun sendPasswordReset(email: String) {
-        viewModelScope.launch {
-            _uiState.value = AuthUiState.Loading
-
-            sendPasswordResetUseCase(email)
-                .onSuccess {
-                    _uiState.value = AuthUiState.Success(
-                        "Password reset email sent. Please check your inbox."
-                    )
-                }
-                .onFailure { error ->
-                    _uiState.value = AuthUiState.Error(
-                        error.message ?: "Failed to send password reset email"
-                    )
-                }
-        }
+    fun clearNewUserFlag() {
+        _isNewUser.value = false
     }
 
     /**
@@ -201,11 +303,9 @@ class AuthViewModel(
         viewModelScope.launch {
             try {
                 // getUserPreferences() will automatically create defaults if none exist
-                // and save them to Firestore
                 userPreferencesRepository.getUserPreferences()
             } catch (e: Exception) {
-                // Silently fail - don't block sign-up flow
-                // Error will be logged by repository layer
+                // Silently fail - don't block sign-in flow
             }
         }
     }

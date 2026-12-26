@@ -7,15 +7,21 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import eco.emergi.embit.android.services.AppStateManager
-import eco.emergi.embit.android.services.LocationBasedGridManager
-import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
-import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
+import eco.emergi.embit.domain.repositories.ICrashReporter
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
+import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
+import eco.emergi.embit.platform.TokenStore
 import org.koin.java.KoinJavaComponent.inject
 import javax.inject.Singleton
 
 /**
  * Hilt module for app-level services and managers.
+ *
+ * [EmrgiAnalytics] and [ICrashReporter] are Koin singletons (they depend on Koin-only types -
+ * see the DI boundary note in EmbitApplication), bridged here via [org.koin.java.KoinJavaComponent.inject]
+ * so Hilt-constructed classes (WorkManager `@HiltWorker`s) can still receive them through
+ * ordinary constructor injection.
  */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -27,27 +33,29 @@ object AppModule {
         @ApplicationContext context: Context
     ): AppStateManager {
         // Get Koin dependencies
-        val observeAuthStateUseCase: ObserveAuthStateUseCase by inject(ObserveAuthStateUseCase::class.java)
+        val tokenStore: TokenStore by inject(TokenStore::class.java)
         val bidirectionalSyncUseCase: BidirectionalSyncUseCase by inject(BidirectionalSyncUseCase::class.java)
+        val getSyncSettingsUseCase: GetSyncSettingsUseCase by inject(GetSyncSettingsUseCase::class.java)
 
         return AppStateManager(
             context = context,
-            observeAuthStateUseCase = observeAuthStateUseCase,
-            bidirectionalSyncUseCase = bidirectionalSyncUseCase
+            tokenStore = tokenStore,
+            bidirectionalSyncUseCase = bidirectionalSyncUseCase,
+            getSyncSettingsUseCase = getSyncSettingsUseCase
         )
     }
 
     @Provides
     @Singleton
-    fun provideLocationBasedGridManager(
-        @ApplicationContext context: Context
-    ): LocationBasedGridManager {
-        // Get Koin dependency
-        val userPreferencesRepository: IUserPreferencesRepository by inject(IUserPreferencesRepository::class.java)
+    fun provideEmrgiAnalytics(): EmrgiAnalytics {
+        val analytics: EmrgiAnalytics by inject(EmrgiAnalytics::class.java)
+        return analytics
+    }
 
-        return LocationBasedGridManager(
-            context = context,
-            userPreferencesRepository = userPreferencesRepository
-        )
+    @Provides
+    @Singleton
+    fun provideCrashReporter(): ICrashReporter {
+        val crashReporter: ICrashReporter by inject(ICrashReporter::class.java)
+        return crashReporter
     }
 }

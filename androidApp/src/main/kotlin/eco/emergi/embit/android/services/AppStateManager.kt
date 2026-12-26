@@ -2,42 +2,39 @@ package eco.emergi.embit.android.services
 
 import android.content.Context
 import android.util.Log
-import eco.emergi.embit.domain.models.AuthState
-import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
+import eco.emergi.embit.domain.models.SyncSettings
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
+import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
+import eco.emergi.embit.platform.TokenStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
- * Manages app-wide state initialization and automatic background tasks.
+ * Manages app-level state transitions driven by the emrgi session.
  *
- * Responsibilities:
- * - Automatic data sync for authenticated users on app launch
- * - Persistent authentication state monitoring
- * - Background data synchronization
- * - Location-based grid configuration updates
- *
- * WARNING: This class depends on Koin use cases (ObserveAuthStateUseCase, BidirectionalSyncUseCase),
- * which Hilt's graph cannot resolve. It is intentionally NOT @Inject-constructed: Hilt would either
- * fail to resolve the Koin-only parameter types, or - if those were separately bound - collide with
- * the manual [eco.emergi.embit.android.di.AppModule.provideAppStateManager] binding as a duplicate
- * binding for this type. Construct it directly after Koin's startKoin() instead (see
- * EmbitApplication.onCreate()).
- *
- * [dispatcher] defaults to [Dispatchers.IO] in production; tests pass a [kotlinx.coroutines.test.TestDispatcher]
- * so the background sync launched from [initialize] can be driven deterministically with advanceUntilIdle()
- * instead of racing a real dispatcher against a wall-clock delay.
+ * Automatic sync is keyed on the emrgi bearer in [TokenStore] (i.e. a successful
+ * `/auth/firebase/exchange`), never on Firebase authentication alone: a Firebase user
+ * whose exchange was rejected (403, not a member) or never ran must not trigger a
+ * readings request (EMBIT-A2). Once a bearer is present, the periodic [DataSyncWorker]
+ * is scheduled from the member's own sync settings and one bidirectional sync runs
+ * immediately (EMBIT-A4). Clearing the bearer (sign-out / 401) re-arms both for the
+ * next sign-in.
  */
 class AppStateManager(
     private val context: Context,
-    private val observeAuthStateUseCase: ObserveAuthStateUseCase,
+    private val tokenStore: TokenStore,
     private val bidirectionalSyncUseCase: BidirectionalSyncUseCase,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val getSyncSettingsUseCase: GetSyncSettingsUseCase,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val scheduleDataSync: (Context, SyncSettings) -> Unit =
+        { ctx, settings -> DataSyncScheduler.schedulePeriodicSync(ctx, settings) }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val TAG = "AppStateManager"
@@ -45,60 +42,41 @@ class AppStateManager(
     private var hasInitializedSync = false
 
     /**
-     * Initialize app state management.
-     * Call this from Application.onCreate()
+     * Start observing the emrgi session. Call once from Application.onCreate().
      */
     fun initialize() {
         Log.d(TAG, "Initializing app state manager")
-
-        // Monitor authentication state and trigger automatic sync
         scope.launch {
-            observeAuthStateUseCase().collectLatest { authState ->
-                when (authState) {
-                    is AuthState.Authenticated -> {
-                        onUserAuthenticated(authState.user.uid)
-                    }
-                    is AuthState.Unauthenticated -> {
-                        onUserUnauthenticated()
-                    }
-                    else -> {
-                        // Loading state - do nothing
+            tokenStore.tokenFlow
+                .map { it != null }
+                .distinctUntilChanged()
+                .collectLatest { signedIn ->
+                    if (signedIn) {
+                        onEmrgiSignedIn()
+                    } else {
+                        onEmrgiSignedOut()
                     }
                 }
-            }
         }
     }
 
-    /**
-     * Called when user is authenticated (either on app launch or after sign-in).
-     * Triggers automatic data synchronization.
-     */
-    private suspend fun onUserAuthenticated(userId: String) {
-        Log.d(TAG, "User authenticated: $userId")
-
-        // Only run initial sync once per app session
+    private suspend fun onEmrgiSignedIn() {
+        Log.d(TAG, "emrgi bearer present")
         if (!hasInitializedSync) {
             hasInitializedSync = true
+            val settings = getSyncSettingsUseCase().getOrDefault(SyncSettings())
+            scheduleDataSync(context, settings)
             triggerAutomaticSync()
         }
     }
 
-    /**
-     * Called when user signs out.
-     * Resets initialization state.
-     */
-    private fun onUserUnauthenticated() {
-        Log.d(TAG, "User unauthenticated")
+    private fun onEmrgiSignedOut() {
+        Log.d(TAG, "emrgi bearer absent")
         hasInitializedSync = false
     }
 
-    /**
-     * Triggers automatic bidirectional sync in the background.
-     * Downloads latest data from Firestore and uploads any local changes.
-     */
     private suspend fun triggerAutomaticSync() {
         Log.d(TAG, "Starting automatic sync...")
-
         try {
             when (val result = bidirectionalSyncUseCase(
                 maxUploadBatchSize = 100,
@@ -122,7 +100,7 @@ class AppStateManager(
     }
 
     /**
-     * Manually trigger a sync (can be called from UI).
+     * Manually trigger a bidirectional sync (e.g. from Settings).
      */
     suspend fun manualSync(): BidirectionalSyncUseCase.BidirectionalSyncResult {
         Log.d(TAG, "Manual sync requested")

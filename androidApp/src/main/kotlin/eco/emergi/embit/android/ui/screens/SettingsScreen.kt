@@ -20,12 +20,11 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import eco.emergi.embit.android.R
-import eco.emergi.embit.android.analytics.AnalyticsManager
-import eco.emergi.embit.android.analytics.RemoteConfigManager
 import eco.emergi.embit.android.services.BatteryWorkScheduler
 import eco.emergi.embit.android.services.DataSyncScheduler
 import eco.emergi.embit.android.services.GridMonitorScheduler
 import eco.emergi.embit.android.ui.components.FeedbackDialog
+import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.models.EnergyProduct
 import eco.emergi.embit.domain.models.EnergyProducts
@@ -33,6 +32,7 @@ import eco.emergi.embit.domain.models.Feedback
 import eco.emergi.embit.domain.models.SyncInterval
 import eco.emergi.embit.domain.models.SyncResult
 import eco.emergi.embit.domain.models.SyncSettings
+import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IFeedbackRepository
 import javax.inject.Inject
 import eco.emergi.embit.domain.usecases.ManageBatteryDataUseCase
@@ -40,6 +40,8 @@ import eco.emergi.embit.domain.usecases.auth.*
 import eco.emergi.embit.domain.usecases.grid.GetEnergyProductUseCase
 import eco.emergi.embit.domain.usecases.grid.SetEnergyProductUseCase
 import eco.emergi.embit.domain.usecases.sync.*
+import eco.emergi.embit.platform.DeviceIdentity
+import eco.emergi.embit.platform.SignedOutSignal
 import eco.emergi.embit.presentation.AuthViewModel
 import eco.emergi.embit.presentation.SettingsUiState
 import eco.emergi.embit.presentation.SettingsViewModel
@@ -57,9 +59,7 @@ import java.util.*
 fun SettingsScreen(
     onNavigateToLogin: () -> Unit = {},
     onNavigateToProfile: () -> Unit = {},
-    onNavigateToPrivacySettings: () -> Unit = {},
-    analyticsManager: AnalyticsManager? = null,
-    remoteConfigManager: RemoteConfigManager? = null
+    onNavigateToPrivacySettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -100,26 +100,34 @@ fun SettingsScreen(
 
     // Get auth use cases from Koin
     val observeAuthStateUseCase: ObserveAuthStateUseCase = koinInject()
-    val signInUseCase: SignInUseCase = koinInject()
-    val signUpUseCase: SignUpUseCase = koinInject()
+    val startPhoneVerificationUseCase: StartPhoneVerificationUseCase = koinInject()
+    val confirmCodeUseCase: ConfirmCodeUseCase = koinInject()
     val signOutUseCase: SignOutUseCase = koinInject()
     val getCurrentUserUseCase: GetCurrentUserUseCase = koinInject()
-    val sendPasswordResetUseCase: SendPasswordResetUseCase = koinInject()
     val signInWithGoogleUseCase: SignInWithGoogleUseCase = koinInject()
     val isNewUserUseCase: IsNewUserUseCase = koinInject()
+    val authRepository: IAuthRepository = koinInject()
+    val sessionRepository: EmrgiSessionRepository = koinInject()
+    val deviceIdentity: DeviceIdentity = koinInject()
+    val signedOutSignal: SignedOutSignal = koinInject()
     val userPreferencesRepository: eco.emergi.embit.domain.repositories.IUserPreferencesRepository = koinInject()
+    val emrgiAnalytics: eco.emergi.embit.data.emrgi.EmrgiAnalytics = koinInject()
 
     val authViewModel = remember {
         AuthViewModel(
             observeAuthStateUseCase = observeAuthStateUseCase,
-            signInUseCase = signInUseCase,
-            signUpUseCase = signUpUseCase,
+            startPhoneVerificationUseCase = startPhoneVerificationUseCase,
+            confirmCodeUseCase = confirmCodeUseCase,
             signOutUseCase = signOutUseCase,
             getCurrentUserUseCase = getCurrentUserUseCase,
-            sendPasswordResetUseCase = sendPasswordResetUseCase,
             signInWithGoogleUseCase = signInWithGoogleUseCase,
             isNewUserUseCase = isNewUserUseCase,
+            authRepository = authRepository,
+            sessionRepository = sessionRepository,
+            deviceIdentity = deviceIdentity,
+            signedOutSignal = signedOutSignal,
             userPreferencesRepository = userPreferencesRepository,
+            emrgiAnalytics = emrgiAnalytics,
             viewModelScope = scope
         )
     }
@@ -164,7 +172,7 @@ fun SettingsScreen(
 
     // Load sync settings when authenticated
     LaunchedEffect(authState) {
-        if (authState is AuthState.Authenticated) {
+        if (authState is AuthState.SignedIn) {
             getSyncSettingsUseCase().onSuccess { settings ->
                 syncSettings = settings
             }
@@ -180,46 +188,17 @@ fun SettingsScreen(
     LaunchedEffect(uiState) {
         when (val state = uiState) {
             is SettingsUiState.ExportSuccess -> {
-                // Log successful export
-                analyticsManager?.logDataExported(
-                    format = "json",
-                    recordCount = state.jsonData.split("\n").size
-                )
                 shareExportedData(context, state.jsonData)
                 viewModel.resetState()
             }
             is SettingsUiState.ImportSuccess -> {
-                // Log successful import
-                analyticsManager?.logDataImported(
-                    format = "json",
-                    recordCount = state.recordCount,
-                    success = true
-                )
                 viewModel.resetState()
             }
             is SettingsUiState.CleanupSuccess -> {
-                // Log successful cleanup
-                analyticsManager?.logDataCleanup(
-                    deletedCount = state.deletedCount,
-                    timePeriod = "90_days"
-                )
                 viewModel.resetState()
             }
             is SettingsUiState.ClearAllSuccess -> {
-                // Log successful clear all
-                analyticsManager?.logDataCleanup(
-                    deletedCount = 0, // Unknown count for clear all
-                    timePeriod = "all"
-                )
                 viewModel.resetState()
-            }
-            is SettingsUiState.Error -> {
-                // Log error
-                analyticsManager?.logError(
-                    errorType = "settings_operation_failed",
-                    errorMessage = state.message,
-                    errorContext = "SettingsScreen"
-                )
             }
             else -> {}
         }
@@ -243,15 +222,14 @@ fun SettingsScreen(
                         when {
                             // Ctrl+E: Export data
                             event.isCtrlPressed && event.key == Key.E -> {
-                                if (remoteConfigManager?.isDataExportEnabled() != false &&
-                                    uiState !is SettingsUiState.ExportingData) {
+                                if (uiState !is SettingsUiState.ExportingData) {
                                     viewModel.exportData()
                                 }
                                 true
                             }
                             // Ctrl+S: Sync now
                             event.isCtrlPressed && event.key == Key.S -> {
-                                if (authState is eco.emergi.embit.domain.models.AuthState.Authenticated &&
+                                if (authState is eco.emergi.embit.domain.models.AuthState.SignedIn &&
                                     !isSyncing) {
                                     scope.launch {
                                         isSyncing = true
@@ -331,7 +309,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     when (authState) {
-                        is AuthState.Authenticated -> {
+                        is AuthState.SignedIn -> {
                             // User is authenticated
                             currentUser?.let { user ->
                                 Row(
@@ -360,8 +338,11 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                        is AuthState.Unauthenticated -> {
-                            // User is not authenticated
+                        is AuthState.Unauthenticated, is AuthState.Authenticated, is AuthState.NotAMember -> {
+                            // Not signed in to emrgi: Unauthenticated (incl. local-only) and
+                            // NotAMember (Firebase-authenticated, not yet a member) both need the
+                            // same sign-in prompt; Authenticated is Firebase-level only and never
+                            // reaches this ViewModel's authState in practice.
                             Column {
                                 Text(
                                     text = stringResource(R.string.settings_sign_in_message),
@@ -407,7 +388,7 @@ fun SettingsScreen(
             }
 
             // Data Sync Section (only show when authenticated)
-            if (authState is AuthState.Authenticated) {
+            if (authState is AuthState.SignedIn) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -445,7 +426,7 @@ fun SettingsScreen(
                                     }
                                     // Schedule or cancel background sync
                                     if (enabled) {
-                                        DataSyncScheduler.schedulePeriodicSync(context, newSettings.syncInterval)
+                                        DataSyncScheduler.schedulePeriodicSync(context, newSettings)
                                     } else {
                                         DataSyncScheduler.cancelPeriodicSync(context)
                                     }
@@ -481,6 +462,7 @@ fun SettingsScreen(
                                     scope.launch {
                                         saveSyncSettingsUseCase(newSettings)
                                     }
+                                    DataSyncScheduler.schedulePeriodicSync(context, newSettings)
                                 },
                                 enabled = syncSettings.autoSyncEnabled,
                                 modifier = Modifier.semantics {
@@ -685,14 +667,6 @@ fun SettingsScreen(
                                 } else {
                                     GridMonitorScheduler.cancelPeriodicMonitoring(context)
                                 }
-
-                                // Log grid monitoring toggle
-                                analyticsManager?.logCustomEvent(
-                                    eventName = "grid_monitoring_toggled",
-                                    params = mapOf(
-                                        "enabled" to enabled
-                                    )
-                                )
                             },
                             modifier = Modifier.semantics {
                                 role = Role.Switch
@@ -751,8 +725,8 @@ fun SettingsScreen(
                     Text(stringResource(R.string.settings_data_management), style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Export Data (only if enabled via remote config)
-                    if (remoteConfigManager?.isDataExportEnabled() != false) {
+                    // Export Data
+                    run {
                         Button(
                             onClick = { viewModel.exportData() },
                             modifier = Modifier.fillMaxWidth(),
@@ -794,8 +768,8 @@ fun SettingsScreen(
                 }
             }
 
-            // Feedback Section (only show if enabled in remote config)
-            if (remoteConfigManager?.isFeedbackEnabled() != false) {
+            // Feedback Section
+            run {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -816,7 +790,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = { showFeedbackDialog = true },
                             modifier = Modifier.fillMaxWidth(),
-                            enabled = authState is AuthState.Authenticated
+                            enabled = authState is AuthState.SignedIn
                         ) {
                             Icon(Icons.Default.Star, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
@@ -832,7 +806,7 @@ fun SettingsScreen(
                             OutlinedButton(
                                 onClick = { showFeedbackDialog = true },
                                 modifier = Modifier.weight(1f),
-                                enabled = authState is AuthState.Authenticated
+                                enabled = authState is AuthState.SignedIn
                             ) {
                                 Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -842,7 +816,7 @@ fun SettingsScreen(
                             OutlinedButton(
                                 onClick = { showFeedbackDialog = true },
                                 modifier = Modifier.weight(1f),
-                                enabled = authState is AuthState.Authenticated
+                                enabled = authState is AuthState.SignedIn
                             ) {
                                 Icon(Icons.Default.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -850,7 +824,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        if (authState !is AuthState.Authenticated) {
+                        if (authState !is AuthState.SignedIn) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 stringResource(R.string.settings_sign_in_to_feedback),
@@ -1019,14 +993,6 @@ fun SettingsScreen(
                                     selectedEnergyProduct = product
                                     scope.launch {
                                         setEnergyProductUseCase(product)
-                                        // Log energy product selection
-                                        analyticsManager?.logCustomEvent(
-                                            eventName = "energy_product_selected",
-                                            params = mapOf(
-                                                "product_type" to product.type.name,
-                                                "display_name" to product.displayName
-                                            )
-                                        )
                                     }
                                     showEnergyProductSelector = false
                                 },
@@ -1112,7 +1078,7 @@ fun SettingsScreen(
         }
 
         // Feedback Dialog
-        if (showFeedbackDialog && authState is AuthState.Authenticated) {
+        if (showFeedbackDialog && authState is AuthState.SignedIn) {
             val userId = currentUser?.uid ?: ""
             // Get current battery status from real-time battery monitoring
             val batteryPercentage = currentBatteryReading?.batteryPercentage ?: 0
@@ -1131,12 +1097,6 @@ fun SettingsScreen(
                                 feedbackSubmitSuccess = true
                                 feedbackSubmitError = null
                                 showFeedbackDialog = false
-
-                                // Log analytics event
-                                analyticsManager?.logFeedbackSubmitted(
-                                    feedbackType = feedback.type.name,
-                                    rating = feedback.rating
-                                )
                             }
                             .onFailure { error ->
                                 feedbackSubmitError = error.message

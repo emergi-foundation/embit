@@ -1,8 +1,13 @@
 package eco.emergi.embit.di
 
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
 import eco.emergi.embit.data.emrgi.EmrgiApiClient
+import eco.emergi.embit.data.emrgi.EmrgiFeatureFlags
+import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.local.EmbitDatabase
+import eco.emergi.embit.data.local.SqlDelightSyncStateStore
+import eco.emergi.embit.data.local.SyncStateStore
 import eco.emergi.embit.data.repositories.BatteryRepositoryImpl
 import eco.emergi.embit.domain.repositories.BatteryMonitorServiceFactory
 import eco.emergi.embit.domain.repositories.IBatteryMonitorService
@@ -40,6 +45,10 @@ val sharedModule = module {
         BatteryRepositoryImpl(get())
     }
 
+    single<SyncStateStore> {
+        SqlDelightSyncStateStore(get())
+    }
+
     // Battery Monitor Service
     single<IBatteryMonitorService> {
         val factory: BatteryMonitorServiceFactory = get()
@@ -57,6 +66,25 @@ val sharedModule = module {
             apiConfig = get(),
             tokenStore = get(),
             signedOutSignal = get()
+        )
+    }
+
+    single {
+        EmrgiSessionRepository(
+            apiClient = get(),
+            tokenStore = get()
+        )
+    }
+
+    single {
+        EmrgiFeatureFlags(apiClient = get(), tokenStore = get())
+    }
+
+    single {
+        EmrgiAnalytics(
+            apiClient = get(),
+            analyticsRepository = get(),
+            tokenStore = get()
         )
     }
 
@@ -112,13 +140,20 @@ val sharedModule = module {
     }
 
     factory {
-        SignInUseCase(
+        ObserveCrashReportingConsentUseCase(
+            observeAuthStateUseCase = get(),
+            analyticsRepository = get()
+        )
+    }
+
+    factory {
+        StartPhoneVerificationUseCase(
             authRepository = get()
         )
     }
 
     factory {
-        SignUpUseCase(
+        ConfirmCodeUseCase(
             authRepository = get()
         )
     }
@@ -131,12 +166,6 @@ val sharedModule = module {
 
     factory {
         GetCurrentUserUseCase(
-            authRepository = get()
-        )
-    }
-
-    factory {
-        SendPasswordResetUseCase(
             authRepository = get()
         )
     }
@@ -240,6 +269,13 @@ val sharedModule = module {
         ParticipateInDREventUseCase(
             vppExecutor = get(),
             repository = get()
+        )
+    }
+
+    factory {
+        ObserveVppNavVisibleUseCase(
+            tokenStore = get(),
+            featureFlags = get()
         )
     }
 }

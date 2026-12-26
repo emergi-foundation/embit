@@ -43,10 +43,12 @@ class FirebaseAnalyticsRepository(
                     return@addSnapshotListener
                 }
 
-                val consent = snapshot?.let {
+                val consent = snapshot?.takeIf { it.exists() }?.let {
                     AnalyticsConsent(
-                        analyticsEnabled = it.getBoolean(FIELD_ANALYTICS_ENABLED) ?: true,
-                        crashlyticsEnabled = it.getBoolean(FIELD_CRASHLYTICS_ENABLED) ?: true,
+                        // A missing field means no explicit decision was stored for it, so it
+                        // is denied just like an absent document - never defaulted to granted.
+                        analyticsEnabled = it.getBoolean(FIELD_ANALYTICS_ENABLED) ?: false,
+                        crashlyticsEnabled = it.getBoolean(FIELD_CRASHLYTICS_ENABLED) ?: false,
                         anonymousDataSharingEnabled = it.getBoolean(FIELD_ANONYMOUS_SHARING) ?: false,
                         personalizedRecommendationsEnabled = it.getBoolean(FIELD_PERSONALIZED_RECS) ?: true,
                         consentTimestamp = it.getLong(FIELD_CONSENT_TIMESTAMP)

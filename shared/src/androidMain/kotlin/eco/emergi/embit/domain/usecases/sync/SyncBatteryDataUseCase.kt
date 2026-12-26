@@ -63,9 +63,9 @@ class SyncBatteryDataUseCase(
 
             // If sync was successful, mark readings as synced
             if (syncResult is SyncResult.Success) {
-                val readingIds = readings.map { it.id }
+                val clientUuids = readings.map { it.clientUuid }
                 batteryRepository.markReadingsAsSynced(
-                    readingIds = readingIds,
+                    clientUuids = clientUuids,
                     syncTimestamp = syncResult.timestamp
                 )
             }
@@ -86,7 +86,8 @@ class SyncBatteryDataUseCase(
             deviceModel = Build.MODEL ?: UNKNOWN_DEVICE_MODEL,
             osVersion = "Android ${Build.VERSION.RELEASE}",
             appVersion = getAppVersion(),
-            lastActiveTimestamp = System.currentTimeMillis()
+            lastActiveTimestamp = System.currentTimeMillis(),
+            manufacturer = Build.MANUFACTURER ?: UNKNOWN_DEVICE_MODEL
         )
 
         syncRepository.registerDevice(deviceInfo)

@@ -216,7 +216,10 @@ class FakeBatteryRepository : IBatteryRepository {
         return Result.success(0L)
     }
 
-    override suspend fun markReadingsAsSynced(readingIds: List<Long>, syncTimestamp: Long): Result<Unit> {
+    val markedSyncedCalls = mutableListOf<List<String>>()
+
+    override suspend fun markReadingsAsSynced(clientUuids: List<String>, syncTimestamp: Long): Result<Unit> {
+        markedSyncedCalls.add(clientUuids)
         return Result.success(Unit)
     }
 

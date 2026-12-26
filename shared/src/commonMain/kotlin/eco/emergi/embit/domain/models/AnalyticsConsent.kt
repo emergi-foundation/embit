@@ -9,8 +9,8 @@ import kotlinx.serialization.Serializable
  * Tracks user's privacy preferences for data sharing and analytics.
  * Required for GDPR and privacy compliance.
  *
- * @property analyticsEnabled Whether Firebase Analytics is enabled
- * @property crashlyticsEnabled Whether Crashlytics crash reporting is enabled
+ * @property analyticsEnabled Whether EmrgiAnalytics event tracking is enabled
+ * @property crashlyticsEnabled Whether Sentry crash reporting is enabled
  * @property anonymousDataSharingEnabled Whether user consents to sharing anonymized aggregate data
  * @property personalizedRecommendationsEnabled Whether to use data for personalized recommendations
  * @property consentTimestamp When consent was last updated
@@ -41,12 +41,16 @@ data class AnalyticsConsent(
 
     companion object {
         /**
-         * Default consent with all optional features disabled (privacy-first).
+         * Default consent used before the user has made an explicit choice (e.g. signed out,
+         * or signed in with no consent document yet). Analytics and crash reporting both
+         * default to denied so this "no stored consent" state is never mistaken for a grant -
+         * neither EmrgiAnalytics nor Sentry may act until the user explicitly opts in via
+         * [AnalyticsConsentScreen].
          */
         fun default(): AnalyticsConsent {
             return AnalyticsConsent(
-                analyticsEnabled = true, // Essential for app improvement
-                crashlyticsEnabled = true, // Essential for bug fixes
+                analyticsEnabled = false, // No stored consent means denied, not granted
+                crashlyticsEnabled = false, // No stored consent means denied, not granted
                 anonymousDataSharingEnabled = false, // Opt-in required
                 personalizedRecommendationsEnabled = true
             )

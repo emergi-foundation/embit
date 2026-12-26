@@ -1,43 +1,74 @@
 package eco.emergi.embit.presentation
 
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
+import eco.emergi.embit.data.emrgi.EmrgiApiClient
+import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.domain.models.*
+import eco.emergi.embit.domain.repositories.FakeAnalyticsRepository
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import eco.emergi.embit.domain.usecases.auth.*
+import eco.emergi.embit.platform.ApiConfig
+import eco.emergi.embit.platform.DefaultSignedOutSignal
+import eco.emergi.embit.platform.DeviceIdentity
+import eco.emergi.embit.platform.FakeTokenStore
+import eco.emergi.embit.platform.SignedOutSignal
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.datetime.Clock
+import kotlinx.serialization.Serializable
 import kotlin.test.*
+
+/** Stand-in for whatever `GET /api/v1/me` actually returns; only used to confirm a 200/401. */
+@Serializable
+private data class MeProbe(val ok: Boolean = true)
 
 /**
  * Tests for AuthViewModel.
  *
- * Tests authentication flows: sign in, sign up, sign out, Google auth, password reset.
+ * Tests the Firebase (phone/Google) + emrgi-exchange authentication flow: phone verification,
+ * Google sign-in, the emrgi session exchange outcomes (SignedIn / NotAMember / Error), local-only
+ * mode, sign-out, and the signed-out signal fired by a later 401.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AuthViewModelTest {
 
-    private val testDispatcher = StandardTestDispatcher()
+    // Unconfined, not Standard: EmrgiSessionRepository.exchange() goes through a real
+    // MockEngine HTTP round trip, which (per EmrgiApiClientTest) hops onto a real background
+    // dispatcher rather than being virtual-time-controlled, so a StandardTestDispatcher's
+    // advanceUntilIdle() cannot reliably drain it.
+    private val testDispatcher = UnconfinedTestDispatcher()
     private lateinit var viewModelScope: CoroutineScope
     private lateinit var fakeAuthRepository: FakeAuthRepository
     private lateinit var fakeUserPreferencesRepository: FakeUserPreferencesRepository
+    private lateinit var tokenStore: FakeTokenStore
+    private lateinit var signedOutSignal: SignedOutSignal
+    private lateinit var deviceIdentity: DeviceIdentity
 
     // Real use cases with fake repositories
     private lateinit var observeAuthStateUseCase: ObserveAuthStateUseCase
-    private lateinit var signInUseCase: SignInUseCase
-    private lateinit var signUpUseCase: SignUpUseCase
+    private lateinit var startPhoneVerificationUseCase: StartPhoneVerificationUseCase
+    private lateinit var confirmCodeUseCase: ConfirmCodeUseCase
     private lateinit var signOutUseCase: SignOutUseCase
     private lateinit var getCurrentUserUseCase: GetCurrentUserUseCase
-    private lateinit var sendPasswordResetUseCase: SendPasswordResetUseCase
     private lateinit var signInWithGoogleUseCase: SignInWithGoogleUseCase
     private lateinit var isNewUserUseCase: IsNewUserUseCase
+
+    private val jsonHeaders = headersOf(HttpHeaders.ContentType, listOf(ContentType.Application.Json.toString()))
 
     @BeforeTest
     fun setup() {
@@ -45,14 +76,15 @@ class AuthViewModelTest {
         viewModelScope = CoroutineScope(testDispatcher)
         fakeAuthRepository = FakeAuthRepository()
         fakeUserPreferencesRepository = FakeUserPreferencesRepository()
+        tokenStore = FakeTokenStore()
+        signedOutSignal = DefaultSignedOutSignal()
+        deviceIdentity = FakeDeviceIdentity()
 
-        // Initialize real use cases with fake repositories
         observeAuthStateUseCase = ObserveAuthStateUseCase(fakeAuthRepository)
-        signInUseCase = SignInUseCase(fakeAuthRepository)
-        signUpUseCase = SignUpUseCase(fakeAuthRepository)
+        startPhoneVerificationUseCase = StartPhoneVerificationUseCase(fakeAuthRepository)
+        confirmCodeUseCase = ConfirmCodeUseCase(fakeAuthRepository)
         signOutUseCase = SignOutUseCase(fakeAuthRepository)
         getCurrentUserUseCase = GetCurrentUserUseCase(fakeAuthRepository)
-        sendPasswordResetUseCase = SendPasswordResetUseCase(fakeAuthRepository)
         signInWithGoogleUseCase = SignInWithGoogleUseCase(fakeAuthRepository)
         isNewUserUseCase = IsNewUserUseCase(fakeUserPreferencesRepository)
     }
@@ -63,174 +95,410 @@ class AuthViewModelTest {
         Dispatchers.resetMain()
     }
 
+    /** An engine that always exchanges successfully; used by tests not exercising the exchange outcome itself. */
+    private fun signedInEngine(): HttpClientEngine = MockEngine {
+        respond(content = """{"token":"session-abc"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+    }
+
+    private fun createViewModel(engine: HttpClientEngine = signedInEngine()): AuthViewModel =
+        createViewModelWithClient(engine).first
+
+    /** Like [createViewModel], but also hands back the [EmrgiApiClient] so a test can make a follow-up request itself. */
+    private fun createViewModelWithClient(
+        engine: HttpClientEngine,
+        analyticsRepository: FakeAnalyticsRepository = FakeAnalyticsRepository()
+    ): Pair<AuthViewModel, EmrgiApiClient> {
+        val apiClient = EmrgiApiClient(
+            engine = engine,
+            apiConfig = ApiConfig(baseUrl = "https://example.test"),
+            tokenStore = tokenStore,
+            signedOutSignal = signedOutSignal
+        )
+        val viewModel = AuthViewModel(
+            observeAuthStateUseCase = observeAuthStateUseCase,
+            startPhoneVerificationUseCase = startPhoneVerificationUseCase,
+            confirmCodeUseCase = confirmCodeUseCase,
+            signOutUseCase = signOutUseCase,
+            getCurrentUserUseCase = getCurrentUserUseCase,
+            signInWithGoogleUseCase = signInWithGoogleUseCase,
+            isNewUserUseCase = isNewUserUseCase,
+            authRepository = fakeAuthRepository,
+            sessionRepository = EmrgiSessionRepository(apiClient, tokenStore),
+            deviceIdentity = deviceIdentity,
+            signedOutSignal = signedOutSignal,
+            userPreferencesRepository = fakeUserPreferencesRepository,
+            emrgiAnalytics = EmrgiAnalytics(
+                apiClient = apiClient,
+                analyticsRepository = analyticsRepository,
+                tokenStore = tokenStore
+            ),
+            viewModelScope = viewModelScope
+        )
+        return viewModel to apiClient
+    }
+
     @Test
     fun initialStateIsInitial() = runTest {
         val viewModel = createViewModel()
 
-        // Initial UI state should be Initial
-        val initialState = viewModel.uiState.value
-        assertTrue(initialState is AuthUiState.Initial)
+        assertTrue(viewModel.uiState.value is AuthUiState.Initial)
+        assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
     }
 
     @Test
-    fun observesAuthStateOnInit() = runTest {
-        // Given: Auth state is Authenticated
+    fun startPhoneVerificationSendsCodeAndShowsSuccessState() = runTest {
+        val viewModel = createViewModel()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeAuthRepository.setStartPhoneVerificationResult(Result.success(Unit))
+
+        viewModel.startPhoneVerification("+15551234567")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertTrue(state is AuthUiState.Success)
+        assertEquals("Verification code sent", (state as AuthUiState.Success).message)
+    }
+
+    @Test
+    fun startPhoneVerificationFailureShowsErrorState() = runTest {
+        val viewModel = createViewModel()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeAuthRepository.setStartPhoneVerificationResult(Result.failure(Exception("SMS quota exceeded")))
+
+        viewModel.startPhoneVerification("+15551234567")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertTrue(state is AuthUiState.Error)
+        assertEquals("SMS quota exceeded", (state as AuthUiState.Error).message)
+    }
+
+    @Test
+    fun confirmCodeThenExchange200MovesToSignedIn() = runTest {
         val testUser = createTestUser()
-        fakeAuthRepository.setCurrentUser(testUser)
+        val viewModel = createViewModel(signedInEngine())
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeAuthRepository.setConfirmCodeResult(AuthResult.Success(testUser))
+
+        viewModel.confirmCode("123456")
+        viewModel.uiState.first { it is AuthUiState.Success || it is AuthUiState.Error }
+
+        assertEquals(AuthState.SignedIn, viewModel.authState.value)
+        assertEquals(testUser, viewModel.currentUser.value)
+        val state = viewModel.uiState.value
+        assertTrue(state is AuthUiState.Success)
+    }
+
+    @Test
+    fun confirmCodeWithWrongCodeShowsErrorStateAndNeverExchanges() = runTest {
+        val failingEngine = MockEngine { fail("exchange must not be called when confirmCode fails") }
+        val viewModel = createViewModel(failingEngine)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeAuthRepository.setConfirmCodeResult(AuthResult.Failure("Invalid verification code"))
+
+        viewModel.confirmCode("000000")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertTrue(state is AuthUiState.Error)
+        assertEquals("Invalid verification code", (state as AuthUiState.Error).message)
+        assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
+    }
+
+    @Test
+    fun phoneAutoVerificationWithoutConfirmCodeRunsTheExchangeAndSignsIn() = runTest {
+        // Firebase's onVerificationCompleted signs the user in directly (no SMS code, so
+        // confirmCode() is never called); the only signal the ViewModel gets is Firebase's own
+        // auth state turning Authenticated. Modeled here by driving the fake's state directly.
+        val testUser = createTestUser()
+        val viewModel = createViewModel(signedInEngine())
+        testDispatcher.scheduler.advanceUntilIdle()
+
         fakeAuthRepository.emitAuthState(AuthState.Authenticated(testUser))
+        viewModel.authState.first { it == AuthState.SignedIn }
 
-        // When: ViewModel is created
-        val viewModel = createViewModel()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then: Auth state should be observed
-        val authState = viewModel.authState.value
-        assertTrue(authState is AuthState.Authenticated)
-        assertEquals(testUser, (authState as AuthState.Authenticated).user)
-
-        val currentUser = viewModel.currentUser.value
-        assertEquals(testUser, currentUser)
+        assertEquals(AuthState.SignedIn, viewModel.authState.value)
+        assertEquals(testUser, viewModel.currentUser.value)
     }
 
     @Test
-    fun signinWithValidCredentialsShowsSuccessState() = runTest {
-        val viewModel = createViewModel()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Given: Sign in will succeed
-        val testUser = createTestUser(email = "test@example.com")
-        fakeAuthRepository.setSignInResult(AuthResult.Success(testUser))
-
-        // When: Signing in
-        viewModel.signIn("test@example.com", "password123")
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then: UI state should be Success
-        val state = viewModel.uiState.value
-        assertTrue(state is AuthUiState.Success)
-        assertEquals("Signed in successfully", (state as AuthUiState.Success).message)
-    }
-
-    @Test
-    fun signinWithInvalidCredentialsShowsErrorState() = runTest {
-        val viewModel = createViewModel()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Given: Sign in will fail
-        fakeAuthRepository.setSignInResult(AuthResult.Failure("Invalid credentials", "auth/invalid-credential"))
-
-        // When: Signing in with invalid credentials
-        viewModel.signIn("test@example.com", "wrongpassword")
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then: UI state should be Error
-        val state = viewModel.uiState.value
-        assertTrue(state is AuthUiState.Error)
-        assertEquals("Invalid credentials", (state as AuthUiState.Error).message)
-    }
-
-    @Test
-    fun signupCreatesAccountAndShowsSuccessState() = runTest {
-        val viewModel = createViewModel()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Given: Sign up will succeed
-        val testUser = createTestUser(email = "newuser@example.com", displayName = "New User")
-        fakeAuthRepository.setSignUpResult(AuthResult.Success(testUser))
-
-        // When: Signing up
-        viewModel.signUp("newuser@example.com", "password123", "New User")
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then: UI state should be Success
-        val state = viewModel.uiState.value
-        assertTrue(state is AuthUiState.Success)
-        assertEquals("Account created successfully", (state as AuthUiState.Success).message)
-
-        // And: Default preferences should be initialized
-        assertTrue(fakeUserPreferencesRepository.wasGetPreferencesCalled)
-    }
-
-    @Test
-    fun signupWithExistingEmailShowsErrorState() = runTest {
-        val viewModel = createViewModel()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Given: Sign up will fail (email exists)
-        fakeAuthRepository.setSignUpResult(AuthResult.Failure("Email already in use", "auth/email-already-in-use"))
-
-        // When: Signing up with existing email
-        viewModel.signUp("existing@example.com", "password123", "User")
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then: UI state should be Error
-        val state = viewModel.uiState.value
-        assertTrue(state is AuthUiState.Error)
-        assertEquals("Email already in use", (state as AuthUiState.Error).message)
-    }
-
-    @Test
-    fun signinwithgoogleSucceedsAndSetsIsNewUserFlag() = runTest {
-        val viewModel = createViewModel()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Given: Google sign-in will succeed with new user
-        val testUser = createTestUser(email = "google@example.com", displayName = "Google User")
-        fakeAuthRepository.setGoogleSignInResult(AuthResult.Success(testUser))
-        fakeUserPreferencesRepository.setIsNewUser(true)
-
-        // When: Signing in with Google
-        viewModel.signInWithGoogle("fake-google-id-token")
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then: UI state should be Success
-        val state = viewModel.uiState.value
-        assertTrue(state is AuthUiState.Success)
-        assertEquals("Signed in with Google successfully", (state as AuthUiState.Success).message)
-
-        // And: isNewUser flag should be set
-        assertTrue(viewModel.isNewUser.value)
-
-        // And: Default preferences should be initialized
-        assertTrue(fakeUserPreferencesRepository.wasGetPreferencesCalled)
-    }
-
-    @Test
-    fun signinwithgoogleWithExistingUserDoesNotSetIsNewUserFlag() = runTest {
-        val viewModel = createViewModel()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Given: Google sign-in will succeed with existing user
-        val testUser = createTestUser(email = "google@example.com")
-        fakeAuthRepository.setGoogleSignInResult(AuthResult.Success(testUser))
-        fakeUserPreferencesRepository.setIsNewUser(false)
-
-        // When: Signing in with Google
-        viewModel.signInWithGoogle("fake-google-id-token")
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then: isNewUser should be false
-        assertFalse(viewModel.isNewUser.value)
-    }
-
-    @Test
-    fun clearnewuserflagResetsFlag() = runTest {
-        val viewModel = createViewModel()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Given: isNewUser is true
+    fun confirmCodeFollowedByAFirebaseAuthStateEchoDoesNotExchangeTwice() = runTest {
+        // In production, Firebase's own authStateListener also reports Authenticated for the
+        // same sign-in confirmCode() just completed; that echo (modeled here via emitAuthState)
+        // must not trigger a second exchange.
         val testUser = createTestUser()
+        var exchangeCount = 0
+        val engine = MockEngine {
+            exchangeCount += 1
+            respond(content = """{"token":"session-abc"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+        }
+        val viewModel = createViewModel(engine)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeAuthRepository.setConfirmCodeResult(AuthResult.Success(testUser))
+        viewModel.confirmCode("123456")
+        viewModel.authState.first { it == AuthState.SignedIn }
+
+        fakeAuthRepository.emitAuthState(AuthState.Authenticated(testUser))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(1, exchangeCount)
+    }
+
+    @Test
+    fun aValidatedStoredBearerPreventsReExchangingTheStillPersistedFirebaseUser() = runTest {
+        // A valid stored bearer plus a persisted Firebase user (as if a previous session
+        // already exchanged it): restoreSession() validates the bearer first, and the
+        // persisted Firebase user below must never be re-exchanged once that is settled.
+        val testUser = createTestUser()
+        // Set on the existing fake *before* the ViewModel is constructed, so its Firebase
+        // auth state is already "Authenticated" by the time observeFirebaseAuthState() starts
+        // collecting - modeling a Firebase sign-in persisted from a previous app launch.
+        fakeAuthRepository.emitAuthState(AuthState.Authenticated(testUser))
+        fakeAuthRepository.setCurrentUser(testUser)
+        tokenStore.saveToken("valid-bearer")
+        var exchangeCalled = false
+        val meEngine = MockEngine { request ->
+            if (request.url.encodedPath == "/auth/firebase/exchange") {
+                exchangeCalled = true
+            }
+            respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+        }
+
+        val viewModel = createViewModel(meEngine)
+        viewModel.authState.first { it == AuthState.SignedIn }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertFalse(exchangeCalled, "a validated stored bearer must never fall through to re-exchanging the persisted Firebase user")
+        assertEquals("valid-bearer", tokenStore.getToken())
+    }
+
+    @Test
+    fun authMethodUsedIsSetToPhoneAssoonAsVerificationStartsSoAutoVerifyIsAttributedCorrectly() = runTest {
+        val testUser = createTestUser()
+        val viewModel = createViewModel(signedInEngine())
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertNull(viewModel.authMethodUsed.value)
+
+        fakeAuthRepository.setStartPhoneVerificationResult(Result.success(Unit))
+        viewModel.startPhoneVerification("+15551234567")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("phone", viewModel.authMethodUsed.value)
+
+        // Phone auto-verification: Firebase signs in directly, no confirmCode() call at all.
+        fakeAuthRepository.emitAuthState(AuthState.Authenticated(testUser))
+        viewModel.authState.first { it == AuthState.SignedIn }
+
+        assertEquals("phone", viewModel.authMethodUsed.value)
+    }
+
+    @Test
+    fun transientExchangeFailureClearsTheGuardSoARetryForTheSameUidExchangesAgain() = runTest {
+        val testUser = createTestUser()
+        var exchangeAttempts = 0
+        val engine = MockEngine {
+            exchangeAttempts += 1
+            if (exchangeAttempts == 1) {
+                respond(content = "", status = HttpStatusCode.InternalServerError)
+            } else {
+                respond(content = """{"token":"session-abc"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+            }
+        }
+        val viewModel = createViewModel(engine)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeAuthRepository.setConfirmCodeResult(AuthResult.Success(testUser))
+        viewModel.confirmCode("123456")
+        viewModel.authState.first { it is AuthState.Error }
+
+        // Retry for the same Firebase user (e.g. the user tapping sign-in again): must perform
+        // the exchange again rather than being silently skipped by the exchangedForUid guard.
+        viewModel.confirmCode("123456")
+        viewModel.authState.first { it == AuthState.SignedIn }
+
+        assertEquals(2, exchangeAttempts)
+    }
+
+    @Test
+    fun signinwithgoogleThenExchange200SetsIsNewUserFlag() = runTest {
+        val testUser = createTestUser(email = "google@example.com", displayName = "Google User")
+        val viewModel = createViewModel(signedInEngine())
+        testDispatcher.scheduler.advanceUntilIdle()
+
         fakeAuthRepository.setGoogleSignInResult(AuthResult.Success(testUser))
         fakeUserPreferencesRepository.setIsNewUser(true)
-        viewModel.signInWithGoogle("token")
-        testDispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.signInWithGoogle("fake-google-id-token")
+        viewModel.authState.first { it == AuthState.SignedIn }
+
+        assertEquals(AuthState.SignedIn, viewModel.authState.value)
         assertTrue(viewModel.isNewUser.value)
+        assertTrue(fakeUserPreferencesRepository.wasGetPreferencesCalled)
+    }
 
-        // When: Clearing flag
-        viewModel.clearNewUserFlag()
+    @Test
+    fun signinwithgoogleThenExchange403MovesToNotAMember() = runTest {
+        val testUser = createTestUser(email = "google@example.com")
+        val forbiddenEngine = MockEngine {
+            respond(
+                content = """{"detail":"not a member","join_url":"https://www.emrgi.coop/join"}""",
+                status = HttpStatusCode.Forbidden,
+                headers = jsonHeaders
+            )
+        }
+        val viewModel = createViewModel(forbiddenEngine)
+        testDispatcher.scheduler.advanceUntilIdle()
 
-        // Then: Flag should be false
-        assertFalse(viewModel.isNewUser.value)
+        fakeAuthRepository.setGoogleSignInResult(AuthResult.Success(testUser))
+
+        viewModel.signInWithGoogle("fake-google-id-token")
+        viewModel.authState.first { it is AuthState.NotAMember }
+
+        val state = viewModel.authState.value
+        assertTrue(state is AuthState.NotAMember)
+        assertEquals("https://www.emrgi.coop/join", (state as AuthState.NotAMember).joinUrl)
+        assertNull(tokenStore.getToken())
+    }
+
+    @Test
+    fun signinwithgoogleFirebaseFailureShowsErrorAndNeverExchanges() = runTest {
+        val failingEngine = MockEngine { fail("exchange must not be called when Google sign-in fails") }
+        val viewModel = createViewModel(failingEngine)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeAuthRepository.setGoogleSignInResult(AuthResult.Failure("Google sign in failed"))
+
+        viewModel.signInWithGoogle("bad-token")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertTrue(state is AuthUiState.Error)
+        assertEquals("Google sign in failed", (state as AuthUiState.Error).message)
+    }
+
+    @Test
+    fun continueLocalOnlyMakesNoHttpRequestAndStaysUnauthenticated() = runTest {
+        val failingEngine = MockEngine { fail("local-only mode must never make an HTTP request") }
+        val viewModel = createViewModel(failingEngine)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.continueLocalOnly()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
+        assertNull(viewModel.currentUser.value)
+        assertTrue(fakeAuthRepository.continueLocalOnlyCalled)
+    }
+
+    @Test
+    fun aLaterSignedOutSignalMovesBackToUnauthenticated() = runTest {
+        val testUser = createTestUser()
+        val viewModel = createViewModel(signedInEngine())
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeAuthRepository.setConfirmCodeResult(AuthResult.Success(testUser))
+        viewModel.confirmCode("123456")
+        viewModel.authState.first { it == AuthState.SignedIn }
+        assertEquals(AuthState.SignedIn, viewModel.authState.value)
+
+        signedOutSignal.emit()
+        viewModel.authState.first { it == AuthState.Unauthenticated }
+
+        assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
+        assertNull(viewModel.currentUser.value)
+        // Not just the emrgi bearer: Firebase itself must be signed out too, so no other
+        // ViewModel observing the (otherwise still-persisted) Firebase user re-exchanges it.
+        assertTrue(fakeAuthRepository.signOutCalled)
+    }
+
+    @Test
+    fun aFreshViewModelWithNoStoredBearerIsUnauthenticatedWithoutAnyHttpCall() = runTest {
+        val failingEngine = MockEngine { fail("no HTTP request should be made when there is no stored bearer") }
+
+        val viewModel = createViewModel(failingEngine)
+
+        assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
+    }
+
+    @Test
+    fun aFreshViewModelWithAStoredBearerStaysLoadingThenSignsInOnceGetMeSucceeds() = runTest {
+        tokenStore.saveToken("stored-bearer")
+        var requestedPath: String? = null
+        val meEngine = MockEngine { request ->
+            requestedPath = request.url.encodedPath
+            respond(content = """{"ok":true}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+        }
+
+        val viewModel = createViewModel(meEngine)
+
+        // Whatever authState reads before this resolves (Loading, by construction — see
+        // AuthViewModel's _authState initializer), it must never have been Unauthenticated,
+        // i.e. the ViewModel must never have looked "signed out" merely because it was new.
+        assertNotEquals(AuthState.Unauthenticated, viewModel.authState.value)
+
+        viewModel.authState.first { it == AuthState.SignedIn }
+
+        assertEquals("/api/v1/me", requestedPath)
+        assertEquals("stored-bearer", tokenStore.getToken())
+    }
+
+    @Test
+    fun aFreshViewModelWithAStaleStoredBearerIsSignedOutAndTheTokenIsCleared() = runTest {
+        tokenStore.saveToken("stale-bearer")
+        val meEngine = MockEngine { respond(content = "", status = HttpStatusCode.Unauthorized) }
+
+        val viewModel = createViewModel(meEngine)
+
+        viewModel.authState.first { it == AuthState.Unauthenticated }
+
+        assertNull(tokenStore.getToken())
+    }
+
+    @Test
+    fun signoutClearsTheStoredBearerAndTheNextRequestCarriesNoAuthorizationHeader() = runTest {
+        var capturedAuthHeader: String? = "unset"
+        val engine = MockEngine { request ->
+            capturedAuthHeader = request.headers[HttpHeaders.Authorization]
+            respond(content = """{"ok":true}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+        }
+        val (viewModel, apiClient) = createViewModelWithClient(engine)
+        testDispatcher.scheduler.advanceUntilIdle()
+        // Saved after construction so it doesn't trigger init's restoreSession() racing with
+        // the signOut() below; this test is only about signOut() clearing the bearer.
+        tokenStore.saveToken("session-token")
+        fakeAuthRepository.setSignOutResult(Result.success(Unit))
+
+        viewModel.signOut()
+        viewModel.uiState.first { it is AuthUiState.Success || it is AuthUiState.Error }
+
+        assertNull(tokenStore.getToken())
+
+        apiClient.get<MeProbe>("/api/v1/me")
+
+        assertNull(capturedAuthHeader, "the request right after signOut() must carry no Authorization header")
+    }
+
+    @Test
+    fun continueLocalOnlyClearsTheStoredBearer() = runTest {
+        val failingEngine = MockEngine { fail("local-only mode must never make an HTTP request") }
+        val viewModel = createViewModel(failingEngine)
+        testDispatcher.scheduler.advanceUntilIdle()
+        // Saved after construction so it doesn't trigger init's restoreSession() against the
+        // failing engine; this test is only about continueLocalOnly() itself making no request.
+        tokenStore.saveToken("session-token")
+
+        viewModel.continueLocalOnly()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(fakeAuthRepository.continueLocalOnlyCalled)
+        assertNull(tokenStore.getToken())
+        assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
     }
 
     @Test
@@ -238,17 +506,36 @@ class AuthViewModelTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Given: Sign out will succeed
         fakeAuthRepository.setSignOutResult(Result.success(Unit))
 
-        // When: Signing out
         viewModel.signOut()
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Then: UI state should be Success
         val state = viewModel.uiState.value
         assertTrue(state is AuthUiState.Success)
         assertEquals("Signed out successfully", (state as AuthUiState.Success).message)
+        assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
+    }
+
+    @Test
+    fun signoutStillSignsOutWhenTheAnalyticsConsentLookupFails() = runTest {
+        val analyticsRepository = FakeAnalyticsRepository()
+        analyticsRepository.failNextGetAnalyticsConsentWith(RuntimeException("consent source unavailable"))
+        val engine = MockEngine { respond(content = """{"token":"session-abc"}""", status = HttpStatusCode.OK, headers = jsonHeaders) }
+        val (viewModel, _) = createViewModelWithClient(engine, analyticsRepository)
+        testDispatcher.scheduler.advanceUntilIdle()
+        tokenStore.saveToken("session-token")
+        fakeAuthRepository.setSignOutResult(Result.success(Unit))
+
+        // emrgiAnalytics.flush() runs before signOutUseCase() inside signOut(); a thrown
+        // consent lookup there must not prevent the rest of sign-out from running.
+        viewModel.signOut()
+        viewModel.uiState.first { it is AuthUiState.Success || it is AuthUiState.Error }
+
+        assertTrue(fakeAuthRepository.signOutCalled)
+        assertNull(tokenStore.getToken())
+        val state = viewModel.uiState.value
+        assertTrue(state is AuthUiState.Success, "expected sign-out to still succeed despite the consent lookup failure")
     }
 
     @Test
@@ -256,53 +543,14 @@ class AuthViewModelTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Given: Sign out will fail
         fakeAuthRepository.setSignOutResult(Result.failure(Exception("Network error")))
 
-        // When: Signing out
         viewModel.signOut()
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Then: UI state should be Error
         val state = viewModel.uiState.value
         assertTrue(state is AuthUiState.Error)
         assertEquals("Network error", (state as AuthUiState.Error).message)
-    }
-
-    @Test
-    fun sendpasswordresetSucceedsAndShowsSuccessState() = runTest {
-        val viewModel = createViewModel()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Given: Password reset will succeed
-        fakeAuthRepository.setPasswordResetResult(Result.success(Unit))
-
-        // When: Sending password reset
-        viewModel.sendPasswordReset("test@example.com")
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then: UI state should be Success
-        val state = viewModel.uiState.value
-        assertTrue(state is AuthUiState.Success)
-        assertTrue((state as AuthUiState.Success).message.contains("Password reset email sent"))
-    }
-
-    @Test
-    fun sendpasswordresetFailureShowsErrorState() = runTest {
-        val viewModel = createViewModel()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Given: Password reset will fail
-        fakeAuthRepository.setPasswordResetResult(Result.failure(Exception("Email not found")))
-
-        // When: Sending password reset
-        viewModel.sendPasswordReset("nonexistent@example.com")
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then: UI state should be Error
-        val state = viewModel.uiState.value
-        assertTrue(state is AuthUiState.Error)
-        assertEquals("Email not found", (state as AuthUiState.Error).message)
     }
 
     @Test
@@ -310,82 +558,43 @@ class AuthViewModelTest {
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Given: User is authenticated
         val testUser = createTestUser()
         fakeAuthRepository.setCurrentUser(testUser)
 
-        // When: Getting current user
         viewModel.getCurrentUser()
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Then: currentUser should be updated
         assertEquals(testUser, viewModel.currentUser.value)
+    }
+
+    @Test
+    fun clearnewuserflagResetsFlag() = runTest {
+        val viewModel = createViewModel(signedInEngine())
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        fakeAuthRepository.setGoogleSignInResult(AuthResult.Success(createTestUser()))
+        fakeUserPreferencesRepository.setIsNewUser(true)
+        viewModel.signInWithGoogle("token")
+        viewModel.authState.first { it == AuthState.SignedIn }
+        assertTrue(viewModel.isNewUser.value)
+
+        viewModel.clearNewUserFlag()
+
+        assertFalse(viewModel.isNewUser.value)
     }
 
     @Test
     fun clearuistateResetsToInitial() = runTest {
         val viewModel = createViewModel()
 
-        // Given: ViewModel in Success state
-        fakeAuthRepository.setSignInResult(AuthResult.Success(createTestUser()))
-        viewModel.signIn("test@example.com", "password123")
-        testDispatcher.scheduler.advanceUntilIdle()
+        fakeAuthRepository.setConfirmCodeResult(AuthResult.Success(createTestUser()))
+        viewModel.confirmCode("123456")
+        viewModel.uiState.first { it is AuthUiState.Success || it is AuthUiState.Error }
         assertTrue(viewModel.uiState.value is AuthUiState.Success)
 
-        // When: Clearing UI state
         viewModel.clearUiState()
 
-        // Then: State should be Initial
         assertTrue(viewModel.uiState.value is AuthUiState.Initial)
-    }
-
-    @Test
-    fun authStateTransitionsFromLoadingToAuthenticated() = runTest {
-        val viewModel = createViewModel()
-
-        // Initially Loading
-        assertEquals(AuthState.Loading, viewModel.authState.value)
-
-        // When: Auth state changes to Authenticated
-        val testUser = createTestUser()
-        fakeAuthRepository.emitAuthState(AuthState.Authenticated(testUser))
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then: Should transition to Authenticated
-        val state = viewModel.authState.value
-        assertTrue(state is AuthState.Authenticated)
-        assertEquals(testUser, (state as AuthState.Authenticated).user)
-    }
-
-    @Test
-    fun authStateErrorUpdatesAuthState() = runTest {
-        val viewModel = createViewModel()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // When: Auth state changes to Error
-        fakeAuthRepository.emitAuthState(AuthState.Error("Authentication failed", "auth/error"))
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        // Then: Auth state should be Error
-        val state = viewModel.authState.value
-        assertTrue(state is AuthState.Error)
-        assertEquals("Authentication failed", (state as AuthState.Error).message)
-    }
-
-    // Helper to create ViewModel
-    private fun createViewModel(): AuthViewModel {
-        return AuthViewModel(
-            observeAuthStateUseCase = observeAuthStateUseCase,
-            signInUseCase = signInUseCase,
-            signUpUseCase = signUpUseCase,
-            signOutUseCase = signOutUseCase,
-            getCurrentUserUseCase = getCurrentUserUseCase,
-            sendPasswordResetUseCase = sendPasswordResetUseCase,
-            signInWithGoogleUseCase = signInWithGoogleUseCase,
-            isNewUserUseCase = isNewUserUseCase,
-            userPreferencesRepository = fakeUserPreferencesRepository,
-            viewModelScope = viewModelScope
-        )
     }
 
     // Helper to create test user
@@ -405,15 +614,22 @@ class AuthViewModelTest {
         )
     }
 
+    private class FakeDeviceIdentity(private val id: String = "device-key-123") : DeviceIdentity {
+        override fun getOrCreateDeviceId(): String = id
+    }
+
     // Fake implementations
     private class FakeAuthRepository : IAuthRepository {
         private val authStateFlow = MutableStateFlow<AuthState>(AuthState.Loading)
         private var currentUser: User? = null
-        private var signInResult: AuthResult = AuthResult.Success(User("uid", "test@example.com"))
-        private var signUpResult: AuthResult = AuthResult.Success(User("uid", "test@example.com"))
+        private var startPhoneVerificationResult: Result<Unit> = Result.success(Unit)
+        private var confirmCodeResult: AuthResult = AuthResult.Success(User("uid", "test@example.com"))
         private var googleSignInResult: AuthResult = AuthResult.Success(User("uid", "google@example.com"))
         private var signOutResult: Result<Unit> = Result.success(Unit)
-        private var passwordResetResult: Result<Unit> = Result.success(Unit)
+        var continueLocalOnlyCalled = false
+            private set
+        var signOutCalled = false
+            private set
 
         fun setCurrentUser(user: User?) {
             currentUser = user
@@ -423,12 +639,12 @@ class AuthViewModelTest {
             authStateFlow.value = state
         }
 
-        fun setSignInResult(result: AuthResult) {
-            signInResult = result
+        fun setStartPhoneVerificationResult(result: Result<Unit>) {
+            startPhoneVerificationResult = result
         }
 
-        fun setSignUpResult(result: AuthResult) {
-            signUpResult = result
+        fun setConfirmCodeResult(result: AuthResult) {
+            confirmCodeResult = result
         }
 
         fun setGoogleSignInResult(result: AuthResult) {
@@ -439,37 +655,39 @@ class AuthViewModelTest {
             signOutResult = result
         }
 
-        fun setPasswordResetResult(result: Result<Unit>) {
-            passwordResetResult = result
+        override fun observeAuthState(): Flow<AuthState> = authStateFlow
+
+        override suspend fun startPhoneVerification(phoneE164: String): Result<Unit> = startPhoneVerificationResult
+
+        override suspend fun confirmCode(code: String): AuthResult {
+            (confirmCodeResult as? AuthResult.Success)?.let { currentUser = it.user }
+            return confirmCodeResult
         }
 
-        override fun observeAuthState(): Flow<AuthState> = authStateFlow
+        override suspend fun signInWithGoogle(idToken: String): AuthResult {
+            (googleSignInResult as? AuthResult.Success)?.let { currentUser = it.user }
+            return googleSignInResult
+        }
+
+        override suspend fun getIdToken(forceRefresh: Boolean): String? = "fake-firebase-id-token"
+
+        override suspend fun signOut(): Result<Unit> {
+            signOutCalled = true
+            // Mirrors FirebaseAuthRepository, where firebaseAuth.signOut() always runs and
+            // its AuthStateListener always reports Unauthenticated afterwards, regardless of
+            // the Result this method itself returns.
+            currentUser = null
+            authStateFlow.value = AuthState.Unauthenticated
+            return signOutResult
+        }
+
+        override fun continueLocalOnly() {
+            continueLocalOnlyCalled = true
+        }
 
         override suspend fun getCurrentUser(): User? = currentUser
 
-        override suspend fun signInWithEmail(email: String, password: String): AuthResult = signInResult
-
-        override suspend fun signUpWithEmail(email: String, password: String, displayName: String?): AuthResult = signUpResult
-
-        override suspend fun signInWithGoogle(idToken: String): AuthResult = googleSignInResult
-
-        override suspend fun signInAnonymously(): AuthResult = AuthResult.Success(User("anon", null))
-
-        override suspend fun signOut(): Result<Unit> = signOutResult
-
-        override suspend fun deleteAccount(): Result<Unit> = Result.success(Unit)
-
-        override suspend fun sendPasswordResetEmail(email: String): Result<Unit> = passwordResetResult
-
-        override suspend fun updateDisplayName(displayName: String): Result<Unit> = Result.success(Unit)
-
-        override suspend fun updateEmail(newEmail: String): Result<Unit> = Result.success(Unit)
-
-        override suspend fun updatePassword(newPassword: String): Result<Unit> = Result.success(Unit)
-
         override suspend fun isSignedIn(): Boolean = currentUser != null
-
-        override suspend fun reloadUser(): Result<User?> = Result.success(currentUser)
     }
 
     private class FakeUserPreferencesRepository : IUserPreferencesRepository {

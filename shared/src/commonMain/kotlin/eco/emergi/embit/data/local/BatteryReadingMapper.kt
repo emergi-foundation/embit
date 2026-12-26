@@ -3,6 +3,7 @@ package eco.emergi.embit.data.local
 import eco.emergi.embit.domain.models.BatteryReading
 import eco.emergi.embit.domain.models.BatteryState
 import eco.emergi.embit.domain.models.ChargingType
+import eco.emergi.embit.domain.models.generateClientUuid
 import kotlinx.datetime.Instant
 
 /**
@@ -20,7 +21,8 @@ fun eco.emergi.embit.data.local.BatteryReading.toDomainModel(): BatteryReading {
         amperageMicroamps = amperageMicroamps,
         temperatureCelsius = temperatureCelsius?.toFloat(),
         batteryPercentage = batteryPercentage.toInt(),
-        batteryState = parseBatteryState(batteryState, chargingType)
+        batteryState = parseBatteryState(batteryState, chargingType),
+        clientUuid = clientUuid ?: generateClientUuid()
     )
 }
 

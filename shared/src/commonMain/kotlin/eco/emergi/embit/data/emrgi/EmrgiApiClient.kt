@@ -67,7 +67,13 @@ class EmrgiApiClient(
     suspend inline fun <reified T> get(path: String, flagGated: Boolean = false): EmrgiResult<T> =
         request(flagGated) { httpClient.get(path) }
 
-    suspend inline fun <reified T> post(path: String, body: Any? = null, flagGated: Boolean = false): EmrgiResult<T> =
+    /**
+     * [B] is reified separately from [T] (rather than the body being typed `Any?`) so Ktor's own
+     * reified `setBody` captures the request body's concrete serializable type. A body typed
+     * `Any?` at this call site would make Ktor serialize against `Any`, which kotlinx.serialization
+     * cannot do without polymorphic registration - it would fail at runtime for every real caller.
+     */
+    suspend inline fun <reified T, reified B> post(path: String, body: B? = null, flagGated: Boolean = false): EmrgiResult<T> =
         request(flagGated) {
             httpClient.post(path) {
                 contentType(ContentType.Application.Json)
@@ -75,7 +81,7 @@ class EmrgiApiClient(
             }
         }
 
-    suspend inline fun <reified T> put(path: String, body: Any, flagGated: Boolean = false): EmrgiResult<T> =
+    suspend inline fun <reified T, reified B> put(path: String, body: B, flagGated: Boolean = false): EmrgiResult<T> =
         request(flagGated) {
             httpClient.put(path) {
                 contentType(ContentType.Application.Json)
@@ -117,6 +123,7 @@ class EmrgiApiClient(
 
     suspend fun errorFor(response: HttpResponse, flagGated: Boolean): EmrgiApiError? = when (response.status.value) {
         in 200..299 -> null
+        403 -> EmrgiApiError.Forbidden(response.bodyAsText())
         404 -> if (flagGated) EmrgiApiError.FeatureOff else EmrgiApiError.NotFound
         409 -> EmrgiApiError.Conflict(response.bodyAsText())
         413 -> EmrgiApiError.PayloadTooLarge

@@ -1,0 +1,19 @@
+-- Key/value store for sync bookkeeping (e.g. device_id, last_upload_at, restore_cursor)
+CREATE TABLE IF NOT EXISTS SyncState (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT
+);
+
+-- Get the value for a sync state key
+getSyncState:
+SELECT value FROM SyncState
+WHERE key = :key;
+
+-- Set (insert or update) the value for a sync state key
+setSyncState:
+INSERT OR REPLACE INTO SyncState (key, value)
+VALUES (:key, :value);
+
+-- Get all sync state entries
+getAllSyncState:
+SELECT * FROM SyncState;

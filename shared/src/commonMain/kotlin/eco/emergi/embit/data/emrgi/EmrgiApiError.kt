@@ -15,6 +15,9 @@ sealed class EmrgiApiError {
     data object NotFound : EmrgiApiError()
     data object PayloadTooLarge : EmrgiApiError()
     data class Conflict(val body: String) : EmrgiApiError()
+
+    /** 403, e.g. a Firebase-authenticated user who is not an emrgi member yet. */
+    data class Forbidden(val body: String) : EmrgiApiError()
     data class Server(val statusCode: Int) : EmrgiApiError()
     data class Network(val cause: Throwable) : EmrgiApiError()
 }
