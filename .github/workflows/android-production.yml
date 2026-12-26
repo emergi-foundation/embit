@@ -62,12 +62,33 @@ jobs:
         run: ./gradlew shared:testDebug --stacktrace
         continue-on-error: false
 
+      # Production ships a minified, obfuscated AAB: a missing SENTRY_DSN_PRODUCTION fails the
+      # build (no silent "crash reporting off" release), and a missing SENTRY_AUTH_TOKEN fails
+      # it too, since without it the ProGuard/R8 mapping can never be uploaded and every crash
+      # from this build would be unreadable in Sentry (obfuscated class/method names).
+      - name: Check SENTRY_DSN_PRODUCTION
+        env:
+          SENTRY_DSN_PRODUCTION: ${{ secrets.SENTRY_DSN_PRODUCTION }}
+        run: bash scripts/check_required_secret.sh SENTRY_DSN_PRODUCTION "$SENTRY_DSN_PRODUCTION" fail
+
+      - name: Check SENTRY_AUTH_TOKEN
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: bash scripts/check_required_secret.sh SENTRY_AUTH_TOKEN "$SENTRY_AUTH_TOKEN" fail
+
       - name: Build Production Release AAB
         env:
           KEYSTORE_FILE: embit-release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SENTRY_DSN_PRODUCTION: ${{ secrets.SENTRY_DSN_PRODUCTION }}
+          # SENTRY_AUTH_TOKEN authenticates the Sentry Gradle plugin's mapping-file upload only;
+          # it is read from the environment and never written to BuildConfig, so it never lands
+          # in the AAB, and GitHub Actions masks it in logs because it is injected via `env:`.
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
         run: ./gradlew :androidApp:bundleProductionRelease --stacktrace
 
       - name: Upload Production AAB

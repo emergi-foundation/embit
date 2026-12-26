@@ -11,7 +11,7 @@ import io.sentry.protocol.User
  * Android runtime) in a JVM unit test.
  */
 interface SentryBridge {
-    fun init(context: Context, dsn: String)
+    fun init(context: Context, dsn: String, environment: String)
     fun close()
     fun captureException(throwable: Throwable)
     fun addBreadcrumb(message: String)
@@ -20,8 +20,11 @@ interface SentryBridge {
 }
 
 class DefaultSentryBridge : SentryBridge {
-    override fun init(context: Context, dsn: String) {
-        SentryAndroid.init(context) { options -> options.dsn = dsn }
+    override fun init(context: Context, dsn: String, environment: String) {
+        SentryAndroid.init(context) { options ->
+            options.dsn = dsn
+            options.environment = environment
+        }
     }
 
     override fun close() = Sentry.close()
