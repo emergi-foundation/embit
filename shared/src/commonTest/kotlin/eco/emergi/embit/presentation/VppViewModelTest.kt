@@ -337,6 +337,20 @@ class VppViewModelTest {
     }
 
     @Test
+    fun observesParticipationSettingsFlowWithoutRequiringRefresh() = runTest {
+        // Card EMBIT-A5, round 10 item 3: a delayed fetch that resolves after the initial
+        // (empty-cache) defaults must still reach uiState via the live flow, with no refresh().
+        val viewModel = createViewModel()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isEnabled, "starts from the defaults emission")
+
+        fakeParticipationSettingsRepository.emitParticipationSettings(ParticipationSettings(enabled = true))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.isEnabled, "the later emission must reach uiState without a refresh() call")
+    }
+
+    @Test
     fun handlesErrorWhenLoadingSettingsFails() = runTest {
         // Given: Settings will fail to load
         fakeParticipationSettingsRepository.shouldFail = true

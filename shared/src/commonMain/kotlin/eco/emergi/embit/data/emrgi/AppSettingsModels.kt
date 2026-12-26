@@ -256,19 +256,22 @@ internal data class DirtyEdits(
     val analyticsConsent: AnalyticsConsentPatch? = null
 ) {
     /**
-     * Records the per-field delta between [baseline] and [mutated] for [key], merged on top of
-     * any already-dirty fields for that key (a later edit's fields win; earlier dirty fields the
-     * later edit didn't touch are preserved).
+     * Records the full per-field delta between [baseline] - the true last-seen server document,
+     * never a dirty-merged snapshot - and [mutated] for [key]. [mutated] already carries forward
+     * every previously-dirty field in this section (it was built by mutating the dirty-merged
+     * current view, not [baseline] itself), so diffing it straight against [baseline] both
+     * captures any field this edit newly changed *and* reconstructs "no longer different" for a
+     * field an earlier edit changed but this one reverted back to [baseline]'s own value - unlike
+     * merging the new diff over the previous patch, whose nulls can never clear a field the
+     * previous patch had already set, so a reverted field would otherwise keep resurrecting the
+     * stale override value (card EMBIT-A5, round 10 item 1).
      */
     fun with(key: SettingsKey, baseline: AppSettingsWire, mutated: AppSettingsWire): DirtyEdits = when (key) {
-        SettingsKey.SYNC ->
-            copy(keys = keys + key, sync = mergePatch(sync, mutated.sync.diff(baseline.sync)))
-        SettingsKey.PREFERENCES ->
-            copy(keys = keys + key, preferences = mergePatch(preferences, mutated.preferences.diff(baseline.preferences)))
-        SettingsKey.VPP ->
-            copy(keys = keys + key, vpp = mergePatch(vpp, mutated.vpp.diff(baseline.vpp)))
+        SettingsKey.SYNC -> copy(keys = keys + key, sync = mutated.sync.diff(baseline.sync))
+        SettingsKey.PREFERENCES -> copy(keys = keys + key, preferences = mutated.preferences.diff(baseline.preferences))
+        SettingsKey.VPP -> copy(keys = keys + key, vpp = mutated.vpp.diff(baseline.vpp))
         SettingsKey.ANALYTICS_CONSENT ->
-            copy(keys = keys + key, analyticsConsent = mergePatch(analyticsConsent, mutated.analyticsConsent.diff(baseline.analyticsConsent)))
+            copy(keys = keys + key, analyticsConsent = mutated.analyticsConsent.diff(baseline.analyticsConsent))
     }
 }
 

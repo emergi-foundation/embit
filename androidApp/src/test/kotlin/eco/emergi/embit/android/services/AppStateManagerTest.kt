@@ -11,6 +11,7 @@ import eco.emergi.embit.platform.TokenStore
 import io.mockk.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -64,6 +65,9 @@ class AppStateManagerTest {
         scheduledDataSyncContexts.clear()
         scheduledDataSyncSettings.clear()
         coEvery { getSyncSettingsUseCase() } returns Result.success(SyncSettings())
+        // Mirrors the one-shot stub above by default, so a test that doesn't care about the
+        // observe()-driven reschedule (round 10 item 3) never sees an extra scheduleDataSync call.
+        every { getSyncSettingsUseCase.observe() } returns flowOf(SyncSettings())
         coEvery { appSettingsRepository.retryPendingWrites() } returns Result.success(Unit)
 
         appStateManager = AppStateManager(
@@ -268,6 +272,7 @@ class AppStateManagerTest {
                 syncInterval = SyncInterval.DAILY
             )
             coEvery { getSyncSettingsUseCase() } returns Result.success(memberSettings)
+            every { getSyncSettingsUseCase.observe() } returns flowOf(memberSettings)
             coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
 
             appStateManager.initialize()
@@ -275,6 +280,40 @@ class AppStateManagerTest {
             testDispatcher.scheduler.advanceUntilIdle()
 
             assertEquals(listOf(memberSettings), scheduledDataSyncSettings)
+        }
+
+    // ---------------------------------------------- Reschedule on a later fetch (A5, round 10 item 3)
+
+    @Test
+    fun `test DataSyncWorker is rescheduled when the fetched sync settings differ from the initial default`() =
+        runTest(testDispatcher) {
+            // The one-shot getter (an empty cache) returns defaults immediately; the real
+            // document - fetched in the background - lands afterward via observe() and differs.
+            val fetchedSettings = SyncSettings(autoSyncEnabled = false, syncInterval = SyncInterval.HOURLY)
+            every { getSyncSettingsUseCase.observe() } returns flowOf(SyncSettings(), fetchedSettings)
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+            appStateManager.initialize()
+            tokenFlow.value = "emrgi-bearer-token"
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(
+                listOf(SyncSettings(), fetchedSettings),
+                scheduledDataSyncSettings,
+                "scheduled once with the initial default, again once the fetched settings differ"
+            )
+        }
+
+    @Test
+    fun `test DataSyncWorker is not rescheduled when the observed settings never change`() =
+        runTest(testDispatcher) {
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+            appStateManager.initialize()
+            tokenFlow.value = "emrgi-bearer-token"
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(listOf(SyncSettings()), scheduledDataSyncSettings)
         }
 
     @Test

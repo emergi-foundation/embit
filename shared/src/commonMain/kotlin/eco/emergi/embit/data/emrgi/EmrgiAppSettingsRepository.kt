@@ -148,6 +148,8 @@ class EmrgiAppSettingsRepository(
 
     override suspend fun getSyncSettings(): Result<SyncSettings> = Result.success(currentView().sync)
 
+    override fun observeSyncSettings(): Flow<SyncSettings> = observeView().map { it.sync }
+
     override suspend fun saveSyncSettings(settings: SyncSettings): Result<Unit> {
         applyLocalEdit(SettingsKey.SYNC) { it.copy(sync = settings) }
         return Result.success(Unit)
@@ -156,6 +158,8 @@ class EmrgiAppSettingsRepository(
     // --- IParticipationSettingsRepository -------------------------------------------------------
 
     override suspend fun getParticipationSettings(): ParticipationSettings = currentView().vpp
+
+    override fun observeParticipationSettings(): Flow<ParticipationSettings> = observeView().map { it.vpp }
 
     override suspend fun updateParticipationSettings(settings: ParticipationSettings) {
         applyLocalEdit(SettingsKey.VPP) { it.copy(vpp = settings) }
@@ -374,9 +378,11 @@ class EmrgiAppSettingsRepository(
     private suspend fun applyLocalEdit(key: SettingsKey, mutate: (AppSettingsWire) -> AppSettingsWire) {
         mutex.withLock {
             loadIfNeededLocked()
-            val base = mergeServerWithDirty(serverDocCache ?: AppSettingsWire(), dirtyCache)
-            val mutated = mutate(base)
-            dirtyCache = dirtyCache.with(key, base, mutated)
+            val serverBaseline = serverDocCache ?: AppSettingsWire()
+            val mutated = mutate(mergeServerWithDirty(serverBaseline, dirtyCache))
+            // Diffs mutated against the true server baseline, not the dirty-merged view just
+            // built above - see DirtyEdits.with (card EMBIT-A5, round 10 item 1).
+            dirtyCache = dirtyCache.with(key, serverBaseline, mutated)
             generation += 1
             persistDirty(dirtyCache)
             visibleFlow.value = mergeServerWithDirty(serverDocCache ?: AppSettingsWire(), dirtyCache)
@@ -399,27 +405,43 @@ class EmrgiAppSettingsRepository(
     }
 
     private suspend fun doFlush(): Result<Unit> {
-        val (dirty, attemptGen, cachedServer) = mutex.withLock { Triple(dirtyCache, generation, serverDocCache) }
-        if (dirty.keys.isEmpty()) return Result.success(Unit)
+        val attempt = mutex.withLock {
+            FlushAttempt(dirtyCache, generation, serverDocCache, activeMemberKey)
+        }
+        if (attempt.dirty.keys.isEmpty()) return Result.success(Unit)
 
-        val baseline = cachedServer ?: fetchFromServer().getOrNull() ?: return Result.success(Unit)
-        val merged = mergeServerWithDirty(baseline, dirty)
+        val baseline = attempt.cachedServer ?: run {
+            val fetched = fetchFromServer().getOrNull() ?: return Result.success(Unit)
+            // The baseline GET is the only network await before putToServer when there was no
+            // cached baseline yet - re-check here that neither a sign-out/401 nor a sign-in raced
+            // ahead of it, so this PUT can never go out under a different account's bearer than
+            // the one that made the edit (card EMBIT-A5, round 10 item 2).
+            if (!stillCurrent(attempt)) return Result.success(Unit)
+            fetched
+        }
+        val merged = mergeServerWithDirty(baseline, attempt.dirty)
         return when (val result = putToServer(merged.copy(updatedAt = baseline.updatedAt))) {
-            is EmrgiResult.Success -> finishFlush(result.data, attemptGen)
+            is EmrgiResult.Success -> finishFlush(result.data, attempt.generation)
             is EmrgiResult.Failure ->
-                if (result.error is EmrgiApiError.Conflict) retryFlushAfterConflict(dirty, attemptGen)
+                if (result.error is EmrgiApiError.Conflict) retryFlushAfterConflict(attempt)
                 else Result.success(Unit)
         }
     }
 
-    private suspend fun retryFlushAfterConflict(dirty: DirtyEdits, attemptGen: Int): Result<Unit> {
+    private suspend fun retryFlushAfterConflict(attempt: FlushAttempt): Result<Unit> {
         val refetched = fetchFromServer().getOrNull() ?: return Result.success(Unit)
-        val merged = mergeServerWithDirty(refetched, dirty)
+        // Same guard as the baseline GET above, for the 409 refetch's own network await.
+        if (!stillCurrent(attempt)) return Result.success(Unit)
+        val merged = mergeServerWithDirty(refetched, attempt.dirty)
         return when (val result = putToServer(merged.copy(updatedAt = refetched.updatedAt))) {
-            is EmrgiResult.Success -> finishFlush(result.data, attemptGen)
+            is EmrgiResult.Success -> finishFlush(result.data, attempt.generation)
             is EmrgiResult.Failure -> Result.success(Unit)
         }
     }
+
+    /** True while neither a member switch nor another flush/fetch has moved past [attempt]'s snapshot. */
+    private suspend fun stillCurrent(attempt: FlushAttempt): Boolean =
+        mutex.withLock { generation == attempt.generation && activeMemberKey == attempt.memberKey }
 
     /**
      * Only clears the dirty cache when no newer local edit raced ahead of this flush (see
@@ -493,6 +515,20 @@ class EmrgiAppSettingsRepository(
         const val LOCAL_MEMBER_KEY = "local-only"
     }
 }
+
+/**
+ * Snapshot of the state a flush ([EmrgiAppSettingsRepository.doFlush]/[EmrgiAppSettingsRepository.retryFlushAfterConflict])
+ * started with, taken under [EmrgiAppSettingsRepository.mutex]. Re-checked ([EmrgiAppSettingsRepository.stillCurrent])
+ * after every network await so a flush that raced a member switch (sign-out/401, or a different
+ * member signing in) never reaches `putToServer` under the new member's bearer (card EMBIT-A5,
+ * round 10 item 2).
+ */
+private data class FlushAttempt(
+    val dirty: DirtyEdits,
+    val generation: Int,
+    val cachedServer: AppSettingsWire?,
+    val memberKey: String
+)
 
 /**
  * 64-bit FNV-1a, hex-encoded. Not cryptographic - only used to bucket an on-device cache per

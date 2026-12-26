@@ -1092,4 +1092,117 @@ class EmrgiAppSettingsRepositoryTest {
             assertFalse(afterBaseline.notificationsEnabled, "another untouched server field must also survive")
             assertEquals("dark", afterBaseline.theme, "the dirty edit made during the fetch must still be merged on top")
         }
+
+    // --- ROUND 10 ITEM 1: reverting an unsynced edit un-dirties the field --------------------------
+
+    @Test
+    fun `reverting an edit before any flush lets a concurrent server change for that field win`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val initialDoc = AppSettingsWire(sync = SyncSettings(autoSyncEnabled = true, maxBatchSize = 50), updatedAt = 1)
+            // Another device turns autoSyncEnabled off while this device is offline, editing the
+            // exact same field twice - true -> false, then back to true - before ever flushing.
+            val serverAfterOtherDeviceEdit = initialDoc.copy(
+                sync = initialDoc.sync.copy(autoSyncEnabled = false),
+                updatedAt = 2
+            )
+            var serverState = initialDoc
+            var online = false
+            var putCount = 0
+            var lastPutBody: AppSettingsWire? = null
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> respond(encode(serverState), HttpStatusCode.OK, jsonHeaders)
+                    HttpMethod.Put -> {
+                        if (!online) throw IllegalStateException("offline for this test")
+                        putCount++
+                        val body = decodeBody(request)
+                        if (putCount == 1) {
+                            // Simulate the other device's commit landing right as our (stale) PUT arrives.
+                            serverState = serverAfterOtherDeviceEdit
+                            respond("conflict", HttpStatusCode.Conflict)
+                        } else {
+                            lastPutBody = body
+                            serverState = body.copy(updatedAt = 3)
+                            respond(encode(serverState), HttpStatusCode.OK, jsonHeaders)
+                        }
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine)
+            repository.awaitBaseline(1) // warms the cache with the true baseline (autoSyncEnabled = true)
+
+            repository.saveSyncSettings(SyncSettings(autoSyncEnabled = false, maxBatchSize = 50)) // offline: stays dirty
+            // Reverted back to the original baseline value, still before any flush ever succeeded.
+            repository.saveSyncSettings(SyncSettings(autoSyncEnabled = true, maxBatchSize = 50))
+
+            online = true
+            repository.retryPendingWrites() // 1st PUT -> 409 (the other device's concurrent change), refetch, 2nd PUT
+
+            assertEquals(2, putCount, "one conflicting PUT, one successful retry")
+            assertFalse(
+                lastPutBody!!.sync.autoSyncEnabled,
+                "the other device's concurrent change must win - this field was never actually left dirty " +
+                    "once the edit reverted back to its own baseline value"
+            )
+        }
+
+    // --- ROUND 10 ITEM 2: a flush never writes under a different account's bearer ------------------
+
+    @Test
+    fun `a flush aborts without ever PUTting once the member switches mid-flight`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val tokenStore = FakeTokenStore(initialToken = "member-a-token")
+            val authRepository = FakeAuthRepository(currentUser = User(uid = "member-a"))
+            val syncStateStore = FakeSyncStateStore()
+            var putCount = 0
+            val gate = CompletableDeferred<Unit>()
+            val reachedGet = CompletableDeferred<Unit>()
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> {
+                        reachedGet.complete(Unit)
+                        gate.await() // delays member A's baseline GET, triggered by the flush below
+                        respond(encode(AppSettingsWire(updatedAt = 1)), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    HttpMethod.Put -> {
+                        putCount++
+                        respond(encode(decodeBody(request).copy(updatedAt = 2)), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(
+                engine,
+                tokenStore = tokenStore,
+                syncStateStore = syncStateStore,
+                authRepository = authRepository,
+                dispatcher = Dispatchers.Unconfined
+            )
+
+            // Member A edits with no baseline cached yet, so the flush this triggers must fetch
+            // one - that fetch is the gated GET above.
+            val editJob = launch { repository.updateTheme("dark") }
+            reachedGet.await()
+
+            // B signs in before A's delayed baseline GET resolves.
+            tokenStore.clear()
+            authRepository.currentUser = User(uid = "member-b")
+            tokenStore.saveToken("member-b-token")
+            // Forces the member-switch bookkeeping (the generation bump) to run synchronously in
+            // this test's own coroutine, rather than racing the reactive sign-out listener's own
+            // (unspecified) timing - it needs neither mutex A's flush is still holding, so it
+            // cannot deadlock against A's gated GET.
+            repository.getUserPreferences()
+
+            gate.complete(Unit) // A's delayed GET now lands, after the member switch
+            editJob.join()
+
+            assertEquals(0, putCount, "A's flush must abort once the member switched mid-flight")
+            assertEquals(
+                "system",
+                repository.getUserPreferences().getOrNull()!!.theme,
+                "B's cache must hold none of A's edit"
+            )
+        }
 }
