@@ -2,6 +2,7 @@ package eco.emergi.embit.data.emrgi
 
 import eco.emergi.embit.domain.repositories.IAnalyticsRepository
 import eco.emergi.embit.platform.TokenStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,11 +62,26 @@ class EmrgiAnalytics(
             // Local-only mode: no emrgi bearer, so this (and anything else recorded before
             // the user signs in) is dropped, never sent.
             if (tokenStore.getToken() == null) return
-            if (!analyticsRepository.getAnalyticsConsent().first().analyticsEnabled) return
+            if (!consentGranted()) return
 
             val result = apiClient.post<EventsAck, EventsRequest>("/api/v1/events", body = EventsRequest(batch))
             if (result is EmrgiResult.Failure && result.error == EmrgiApiError.Unauthorized) return
         }
+    }
+
+    /**
+     * A failure reading the consent source (e.g. a Firestore listener error) is treated the
+     * same as an explicit denial - dropping the batch - rather than letting [flush] throw and
+     * abort whatever called it (e.g. [eco.emergi.embit.presentation.AuthViewModel.signOut],
+     * which must still clear the bearer and sign out even if this lookup fails).
+     */
+    private suspend fun consentGranted(): Boolean = try {
+        analyticsRepository.getAnalyticsConsent().first().analyticsEnabled
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        println("EmrgiAnalytics: consent lookup failed, treating as denied: ${e.message}")
+        false
     }
 
     companion object {

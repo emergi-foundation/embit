@@ -104,7 +104,10 @@ class AuthViewModelTest {
         createViewModelWithClient(engine).first
 
     /** Like [createViewModel], but also hands back the [EmrgiApiClient] so a test can make a follow-up request itself. */
-    private fun createViewModelWithClient(engine: HttpClientEngine): Pair<AuthViewModel, EmrgiApiClient> {
+    private fun createViewModelWithClient(
+        engine: HttpClientEngine,
+        analyticsRepository: FakeAnalyticsRepository = FakeAnalyticsRepository()
+    ): Pair<AuthViewModel, EmrgiApiClient> {
         val apiClient = EmrgiApiClient(
             engine = engine,
             apiConfig = ApiConfig(baseUrl = "https://example.test"),
@@ -126,7 +129,7 @@ class AuthViewModelTest {
             userPreferencesRepository = fakeUserPreferencesRepository,
             emrgiAnalytics = EmrgiAnalytics(
                 apiClient = apiClient,
-                analyticsRepository = FakeAnalyticsRepository(),
+                analyticsRepository = analyticsRepository,
                 tokenStore = tokenStore
             ),
             viewModelScope = viewModelScope
@@ -512,6 +515,27 @@ class AuthViewModelTest {
         assertTrue(state is AuthUiState.Success)
         assertEquals("Signed out successfully", (state as AuthUiState.Success).message)
         assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
+    }
+
+    @Test
+    fun signoutStillSignsOutWhenTheAnalyticsConsentLookupFails() = runTest {
+        val analyticsRepository = FakeAnalyticsRepository()
+        analyticsRepository.failNextGetAnalyticsConsentWith(RuntimeException("consent source unavailable"))
+        val engine = MockEngine { respond(content = """{"token":"session-abc"}""", status = HttpStatusCode.OK, headers = jsonHeaders) }
+        val (viewModel, _) = createViewModelWithClient(engine, analyticsRepository)
+        testDispatcher.scheduler.advanceUntilIdle()
+        tokenStore.saveToken("session-token")
+        fakeAuthRepository.setSignOutResult(Result.success(Unit))
+
+        // emrgiAnalytics.flush() runs before signOutUseCase() inside signOut(); a thrown
+        // consent lookup there must not prevent the rest of sign-out from running.
+        viewModel.signOut()
+        viewModel.uiState.first { it is AuthUiState.Success || it is AuthUiState.Error }
+
+        assertTrue(fakeAuthRepository.signOutCalled)
+        assertNull(tokenStore.getToken())
+        val state = viewModel.uiState.value
+        assertTrue(state is AuthUiState.Success, "expected sign-out to still succeed despite the consent lookup failure")
     }
 
     @Test

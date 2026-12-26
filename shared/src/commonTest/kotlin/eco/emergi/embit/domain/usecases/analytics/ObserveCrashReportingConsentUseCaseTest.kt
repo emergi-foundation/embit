@@ -85,4 +85,22 @@ class ObserveCrashReportingConsentUseCaseTest {
         analyticsRepository.setConsent(AnalyticsConsent.fullConsent())
         assertEquals(true, useCase().first(), "sign-in picked up the consent granted afterward")
     }
+
+    @Test
+    fun `a listener error is denied not thrown, a later grant is still observed`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val authRepository = FakeAuthRepository(initialState = AuthState.SignedIn)
+            val analyticsRepository = FakeAnalyticsRepository(initialConsent = AnalyticsConsent.fullConsent())
+            analyticsRepository.failNextGetAnalyticsConsentWith(RuntimeException("listener error"))
+            val useCase = ObserveCrashReportingConsentUseCase(ObserveAuthStateUseCase(authRepository), analyticsRepository)
+
+            assertEquals(false, useCase().first(), "a listener error must be denied, not thrown")
+
+            // A distinct auth state change forces flatMapLatest to resubscribe to the consent
+            // source; this time it succeeds and the grant is observed normally.
+            authRepository.emit(AuthState.Unauthenticated)
+            authRepository.emit(AuthState.SignedIn)
+            analyticsRepository.setConsent(AnalyticsConsent.fullConsent())
+            assertEquals(true, useCase().first(), "consent is still observed after the earlier error")
+        }
 }

@@ -183,6 +183,19 @@ class EmrgiAnalyticsTest {
         }
 
     @Test
+    fun `flush never throws when the consent source fails - it treats the failure as denied`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val repo = FakeAnalyticsRepository(initialConsent = AnalyticsConsent.fullConsent())
+            repo.failNextGetAnalyticsConsentWith(RuntimeException("consent source unavailable"))
+            val (analytics, batchSizes) = buildAnalytics(analyticsRepository = repo)
+
+            analytics.track("embit_app_open")
+            analytics.flush() // must return normally, not throw
+
+            assertTrue(batchSizes.isEmpty(), "expected the batch to be dropped, not sent")
+        }
+
+    @Test
     fun `flush stops sending further batches once one comes back 401`() = runTest(UnconfinedTestDispatcher()) {
         var requestCount = 0
         val engine = MockEngine {
