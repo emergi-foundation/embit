@@ -130,6 +130,25 @@ blank DSN and never reports before consent is granted (see `SentryCrashReporterT
 missing secret never crashes the app — only the CI build. Setting these up on the publishing
 repo, alongside the Play Console secrets, is tracked as an operator step on card EMBIT-R3.
 
+### Proving a crash actually reaches Sentry (operator step)
+
+Once EMBIT-R3 sets `SENTRY_DSN_STAGING` on the publishing repo, run `android-staging.yml` (or
+`android-qa.yml`) and install the resulting APK — `applicationId` is `eco.emergi.embit` for every
+flavor (no `applicationIdSuffix`), so the package to target is always `eco.emergi.embit`:
+
+1. Launch the app and make sure crash reporting consent is on: Settings → Analytics & Privacy (or
+   the onboarding consent screen) → the "Crash Reports" toggle. `SentryCrashReporter` drops every
+   event until this is granted (see `SentryCrashReporterTest`), so Sentry sees nothing before this
+   step.
+2. Force a real crash in the running process without touching any app code:
+   `adb shell am crash eco.emergi.embit` (ships since API 26; no debug-only crash button needed).
+3. In Sentry, open the `embit` project → **Issues**, filtered to the `staging` environment. The
+   new issue's stack trace should show real class/method names (e.g.
+   `eco.emergi.embit.android.MainActivity`) rather than obfuscated ones — `staging` is a `debug`
+   build type (`isMinifyEnabled = false`), so names are readable without a mapping upload; the
+   mapping-upload path (`autoUploadProguardMapping`, driven by `SENTRY_AUTH_TOKEN`) is what keeps
+   `production`/`release` traces just as readable once those flavors are minified.
+
 ## Contributing
 
 Fork or branch, open a pull request against `auto-save/master`, and make sure `bash verify.sh`
