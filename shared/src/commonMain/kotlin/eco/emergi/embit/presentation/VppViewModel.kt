@@ -1,6 +1,7 @@
 package eco.emergi.embit.presentation
 
 import eco.emergi.embit.domain.models.*
+import eco.emergi.embit.domain.repositories.IParticipationSettingsRepository
 import eco.emergi.embit.domain.repositories.IVppRepository
 import eco.emergi.embit.domain.repositories.VppStats
 import eco.emergi.embit.domain.usecases.vpp.ParticipateInDREventUseCase
@@ -16,6 +17,7 @@ import kotlinx.coroutines.launch
  */
 class VppViewModel(
     private val repository: IVppRepository,
+    private val participationSettingsRepository: IParticipationSettingsRepository,
     private val participateUseCase: ParticipateInDREventUseCase,
     private val vppExecutor: VppControlExecutor,
     private val viewModelScope: CoroutineScope
@@ -64,7 +66,7 @@ class VppViewModel(
     private fun loadSettings() {
         viewModelScope.launch {
             try {
-                val settings = repository.getParticipationSettings()
+                val settings = participationSettingsRepository.getParticipationSettings()
                 _uiState.update { it.copy(
                     isEnabled = settings.enabled,
                     settings = settings,
@@ -148,7 +150,7 @@ class VppViewModel(
         viewModelScope.launch {
             try {
                 val updated = _uiState.value.settings.copy(enabled = true)
-                repository.updateParticipationSettings(updated)
+                participationSettingsRepository.updateParticipationSettings(updated)
                 _uiState.update { it.copy(
                     isEnabled = true,
                     settings = updated,
@@ -174,7 +176,7 @@ class VppViewModel(
         viewModelScope.launch {
             try {
                 val updated = _uiState.value.settings.copy(enabled = false)
-                repository.updateParticipationSettings(updated)
+                participationSettingsRepository.updateParticipationSettings(updated)
                 _uiState.update { it.copy(
                     isEnabled = false,
                     settings = updated,
@@ -197,7 +199,7 @@ class VppViewModel(
     fun updateSettings(settings: ParticipationSettings) {
         viewModelScope.launch {
             try {
-                repository.updateParticipationSettings(settings)
+                participationSettingsRepository.updateParticipationSettings(settings)
                 _uiState.update { it.copy(
                     settings = settings,
                     isEnabled = settings.enabled,

@@ -3,6 +3,7 @@ package eco.emergi.embit.android.services
 import android.content.Context
 import android.util.Log
 import eco.emergi.embit.domain.models.SyncSettings
+import eco.emergi.embit.domain.repositories.IAppSettingsRepository
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
@@ -32,6 +33,7 @@ class AppStateManager(
     private val tokenStore: TokenStore,
     private val bidirectionalSyncUseCase: BidirectionalSyncUseCase,
     private val getSyncSettingsUseCase: GetSyncSettingsUseCase,
+    private val appSettingsRepository: IAppSettingsRepository,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val scheduleDataSync: (Context, SyncSettings) -> Unit =
         { ctx, settings -> DataSyncScheduler.schedulePeriodicSync(ctx, settings) }
@@ -64,6 +66,9 @@ class AppStateManager(
         Log.d(TAG, "emrgi bearer present")
         if (!hasInitializedSync) {
             hasInitializedSync = true
+            // Flush any settings write made offline or in local-only mode before this sign-in,
+            // so the first automatic sync below operates on the member's merged settings.
+            appSettingsRepository.retryPendingWrites()
             val settings = getSyncSettingsUseCase().getOrDefault(SyncSettings())
             scheduleDataSync(context, settings)
             triggerAutomaticSync()
