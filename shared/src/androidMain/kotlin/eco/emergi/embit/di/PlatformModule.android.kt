@@ -87,7 +87,8 @@ actual fun platformModule(): Module = module {
         EmrgiAppSettingsRepository(
             apiClient = get(),
             syncStateStore = get(),
-            tokenStore = get()
+            tokenStore = get(),
+            authRepository = get()
         )
     } binds arrayOf(
         IUserPreferencesRepository::class,

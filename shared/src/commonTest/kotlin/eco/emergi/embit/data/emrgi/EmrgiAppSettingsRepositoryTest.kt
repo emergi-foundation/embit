@@ -2,10 +2,14 @@ package eco.emergi.embit.data.emrgi
 
 import eco.emergi.embit.data.local.FakeSyncStateStore
 import eco.emergi.embit.domain.models.AnalyticsConsent
+import eco.emergi.embit.domain.models.AuthResult
+import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.models.EnergyProductType
 import eco.emergi.embit.domain.models.ParticipationSettings
 import eco.emergi.embit.domain.models.SyncSettings
+import eco.emergi.embit.domain.models.User
 import eco.emergi.embit.domain.models.UserPreferences
+import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.platform.ApiConfig
 import eco.emergi.embit.platform.DefaultSignedOutSignal
 import eco.emergi.embit.platform.FakeTokenStore
@@ -22,6 +26,9 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -34,6 +41,19 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+/** Minimal [IAuthRepository] test double: only [getCurrentUser] matters for [EmrgiAppSettingsRepository]. */
+private class FakeAuthRepository(var currentUser: User? = User(uid = "test-member")) : IAuthRepository {
+    override fun observeAuthState(): Flow<AuthState> = MutableStateFlow(AuthState.Unauthenticated)
+    override suspend fun startPhoneVerification(phoneE164: String): Result<Unit> = Result.success(Unit)
+    override suspend fun confirmCode(code: String): AuthResult = AuthResult.Failure("not implemented")
+    override suspend fun signInWithGoogle(idToken: String): AuthResult = AuthResult.Failure("not implemented")
+    override suspend fun getIdToken(forceRefresh: Boolean): String? = null
+    override suspend fun signOut(): Result<Unit> = Result.success(Unit)
+    override fun continueLocalOnly() = Unit
+    override suspend fun getCurrentUser(): User? = currentUser
+    override suspend fun isSignedIn(): Boolean = currentUser != null
+}
+
 class EmrgiAppSettingsRepositoryTest {
 
     private val jsonHeaders = headersOf(HttpHeaders.ContentType, listOf(ContentType.Application.Json.toString()))
@@ -43,6 +63,7 @@ class EmrgiAppSettingsRepositoryTest {
         engine: HttpClientEngine,
         tokenStore: TokenStore = FakeTokenStore(initialToken = "token"),
         syncStateStore: FakeSyncStateStore = FakeSyncStateStore(),
+        authRepository: IAuthRepository = FakeAuthRepository(),
         dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Unconfined
     ) = EmrgiAppSettingsRepository(
         apiClient = EmrgiApiClient(
@@ -53,6 +74,7 @@ class EmrgiAppSettingsRepositoryTest {
         ),
         syncStateStore = syncStateStore,
         tokenStore = tokenStore,
+        authRepository = authRepository,
         dispatcher = dispatcher
     )
 
@@ -63,6 +85,27 @@ class EmrgiAppSettingsRepositoryTest {
             AppSettingsWire.serializer(),
             (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
         )
+
+    /**
+     * Waits for the one real baseline fetch (document-level `updated_at` [updatedAt]) to land via
+     * a live [EmrgiAppSettingsRepository.observeUserPreferences] collector, returning the matching
+     * value. One-shot getters now return immediately on an empty cache rather than blocking on the
+     * network (card EMBIT-A5, round 9 item 2), so a test that needs a definite baseline in place
+     * before it proceeds (e.g. before an edit it expects to flush against that exact baseline) must
+     * wait for it explicitly instead of assuming the first getter call already blocked on it.
+     */
+    private suspend fun EmrgiAppSettingsRepository.awaitBaseline(updatedAt: Long): UserPreferences =
+        coroutineScope {
+            val result = CompletableDeferred<UserPreferences>()
+            val job = launch {
+                observeUserPreferences().collect {
+                    if (it.updatedAt == updatedAt && !result.isCompleted) result.complete(it)
+                }
+            }
+            val value = result.await()
+            job.cancel()
+            value
+        }
 
     // --- Round trips: one per document -----------------------------------------------------------
 
@@ -115,7 +158,7 @@ class EmrgiAppSettingsRepositoryTest {
         }
         val repository = buildRepository(engine)
 
-        assertEquals("ERCOT", repository.getUserPreferences().getOrNull()!!.location)
+        assertEquals("ERCOT", repository.awaitBaseline(20).location)
         repository.updateLocation("PJM")
 
         assertEquals(1, puts.size)
@@ -236,7 +279,7 @@ class EmrgiAppSettingsRepositoryTest {
         }
         val repository = buildRepository(engine)
 
-        repository.getSyncSettings() // warms the cache with initialDoc (updatedAt = 1)
+        repository.awaitBaseline(1) // warms the cache with initialDoc (updatedAt = 1)
         repository.saveSyncSettings(SyncSettings(autoSyncEnabled = false))
 
         assertEquals(2, putCount, "one conflicting PUT, one successful retry")
@@ -279,7 +322,8 @@ class EmrgiAppSettingsRepositoryTest {
         }
         val repository = buildRepository(engine)
 
-        assertFalse(repository.getSyncSettings().getOrNull()!!.autoSyncEnabled) // warms the cache
+        repository.awaitBaseline(5) // warms the cache
+        assertFalse(repository.getSyncSettings().getOrNull()!!.autoSyncEnabled)
 
         online = false
         val stillCached = repository.getSyncSettings()
@@ -307,7 +351,11 @@ class EmrgiAppSettingsRepositoryTest {
         // Warms the cache (and visibleFlow) with the server's value *before* the collector below
         // starts, so its first emission can never race the warm-up fetch itself - it is guaranteed
         // to see "ERCOT" the instant it subscribes, exactly like a real cold `observeView()` start.
-        repository.getUserPreferences()
+        // The warm-up fetch now runs in the repository's own scope rather than blocking this call
+        // (card EMBIT-A5, round 9 item 2); awaiting it directly is the only reliable way to know
+        // it has landed, since MockEngine's own request dispatch isn't driven by this test's virtual
+        // time scheduler and so isn't guaranteed to resolve within an `advanceUntilIdle()` alone.
+        repository.awaitBaseline(1)
         val emissions = mutableListOf<UserPreferences>()
         val job = launch { repository.observeUserPreferences().collect { emissions.add(it) } }
         advanceUntilIdle()
@@ -341,7 +389,7 @@ class EmrgiAppSettingsRepositoryTest {
             }
         }
         val repository = buildRepository(engine)
-        repository.getSyncSettings() // warms the cache so the later flush needs no baseline fetch
+        repository.awaitBaseline(10) // warms the cache so the later flush needs no baseline fetch
 
         repository.saveSyncSettings(SyncSettings(autoSyncEnabled = false)) // PUT attempted, fails (offline)
         assertEquals(0, putCount)
@@ -471,7 +519,7 @@ class EmrgiAppSettingsRepositoryTest {
             }
             val repository = buildRepository(engine)
 
-            repository.getUserPreferences() // warms the cache with initialDoc (updatedAt = 1)
+            repository.awaitBaseline(1) // warms the cache with initialDoc (updatedAt = 1)
             repository.updateTheme("dark")
 
             assertEquals(2, putCount, "one conflicting PUT, one successful retry - no second 409")
@@ -545,7 +593,7 @@ class EmrgiAppSettingsRepositoryTest {
             }
             val repository = buildRepository(engine)
 
-            repository.getUserPreferences() // warms the cache with initialDoc
+            repository.awaitBaseline(1) // warms the cache with initialDoc
             repository.updateTheme("dark") // touches only `theme`
 
             assertEquals(2, putCount, "one conflicting PUT, one successful retry - no second 409")
@@ -589,7 +637,7 @@ class EmrgiAppSettingsRepositoryTest {
         }
         val repository = buildRepository(engine, dispatcher = Dispatchers.Unconfined)
 
-        repository.getParticipationSettings() // GET #1: warms the cache
+        repository.awaitBaseline(1) // GET #1: warms the cache
         repository.getParticipationSettings() // GET #2: kicks off a background refresh
         reachedSecondGet.await()
         assertEquals(2, getCount)
@@ -628,7 +676,9 @@ class EmrgiAppSettingsRepositoryTest {
             }
             val repository = buildRepository(engine, dispatcher = Dispatchers.Unconfined)
 
-            val job = launch { repository.getSyncSettings() } // parks on the gated initial GET
+            // Triggers the gated initial fetch in the repository's own scope (card EMBIT-A5, round
+            // 9 item 2: this call itself returns immediately, it no longer parks on the network).
+            val job = launch { repository.getSyncSettings() }
 
             // Races ahead of that in-flight fetch; its own flush attempt fails (offline), so the
             // edit stays dirty rather than being committed.
@@ -636,6 +686,7 @@ class EmrgiAppSettingsRepositoryTest {
 
             gate.complete(Unit) // the initial GET resolves after the edit
             job.join()
+            repository.awaitBaseline(5) // waits for that fetch to actually land in the cache
 
             val result = repository.getSyncSettings().getOrNull()!!
             assertFalse(result.autoSyncEnabled, "the fetched baseline must be kept, not discarded")
@@ -707,7 +758,7 @@ class EmrgiAppSettingsRepositoryTest {
             }
             val repository = buildRepository(engine, dispatcher = Dispatchers.Unconfined)
 
-            repository.getSyncSettings() // GET #1: warms the cache
+            repository.awaitBaseline(1) // GET #1: warms the cache
             repository.saveSyncSettings(SyncSettings(autoSyncEnabled = false)) // offline: PUT fails, stays dirty
 
             repository.getSyncSettings() // GET #2: captures the dirty edit's generation, then is delayed
@@ -833,20 +884,27 @@ class EmrgiAppSettingsRepositoryTest {
                 }
             }
             val tokenStore = FakeTokenStore(initialToken = "member-a-token")
+            val authRepository = FakeAuthRepository(currentUser = User(uid = "member-a"))
             val syncStateStore = FakeSyncStateStore()
-            val repository = buildRepository(engine, tokenStore = tokenStore, syncStateStore = syncStateStore)
+            val repository = buildRepository(
+                engine,
+                tokenStore = tokenStore,
+                syncStateStore = syncStateStore,
+                authRepository = authRepository
+            )
 
             // Member A reads and caches their own settings.
-            assertEquals("ERCOT", repository.getUserPreferences().getOrNull()!!.location)
+            assertEquals("ERCOT", repository.awaitBaseline(5).location)
 
             // Member A signs out; member B signs in on the same device - the server now answers
             // with B's own document (a different location, a lower updated_at).
             tokenStore.clear()
             serverDoc = AppSettingsWire(preferences = UserPreferencesWire(location = "PJM"), updatedAt = 1)
+            authRepository.currentUser = User(uid = "member-b")
             tokenStore.saveToken("member-b-token")
 
             // B's own read must reflect B's document, never A's cached "ERCOT".
-            assertEquals("PJM", repository.getUserPreferences().getOrNull()!!.location)
+            assertEquals("PJM", repository.awaitBaseline(1).location)
 
             repository.updateLocation("CAISO")
 
@@ -868,7 +926,7 @@ class EmrgiAppSettingsRepositoryTest {
                 }
             }
             val repository = buildRepository(engine, tokenStore = tokenStore, syncStateStore = syncStateStore)
-            assertEquals("ERCOT", repository.getUserPreferences().getOrNull()!!.location)
+            assertEquals("ERCOT", repository.awaitBaseline(5).location)
 
             // A 401 elsewhere in the app clears the bearer exactly like an explicit sign-out.
             tokenStore.clear()
@@ -878,5 +936,160 @@ class EmrgiAppSettingsRepositoryTest {
                 repository.getUserPreferences().getOrNull()!!.location,
                 "the signed-out member's cache must not survive as the local-only view"
             )
+        }
+
+    // --- ROUND 9 ITEM 1: memberKey is a stable account identity, never the bearer -------------------
+
+    @Test
+    fun `a bearer refresh for the same account keeps the same cache bucket`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val serverDoc = AppSettingsWire(preferences = UserPreferencesWire(location = "ERCOT"), updatedAt = 7)
+            val tokenStore = FakeTokenStore(initialToken = "token-v1")
+            val authRepository = FakeAuthRepository(currentUser = User(uid = "stable-uid"))
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> respond(encode(serverDoc), HttpStatusCode.OK, jsonHeaders)
+                    HttpMethod.Put -> throw IllegalStateException("offline for this test") // the edit stays dirty
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine, tokenStore = tokenStore, authRepository = authRepository)
+
+            repository.awaitBaseline(7) // warms the cache with the server baseline
+            repository.updateTheme("dark") // PUT fails (offline): stays dirty
+
+            // The bearer is refreshed (same signed-in account, new token value) - this must stay
+            // the same cache bucket: bucketing by a hash of the bearer itself would look like a
+            // member switch here and wipe both the cached baseline and the pending edit.
+            tokenStore.saveToken("token-v2")
+
+            val afterRefresh = repository.getUserPreferences().getOrNull()!!
+            assertEquals("ERCOT", afterRefresh.location, "the cached baseline must survive a bearer refresh")
+            assertEquals("dark", afterRefresh.theme, "the pending dirty edit must survive a bearer refresh")
+        }
+
+    // --- ROUND 9 ITEM 2: one-shot getters never block on the network --------------------------------
+
+    @Test
+    fun `one-shot getters return immediately on an empty cache, the fetch runs in the background`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val serverDoc = AppSettingsWire(
+                sync = SyncSettings(autoSyncEnabled = false),
+                vpp = ParticipationSettings(enabled = true),
+                updatedAt = 9
+            )
+            val gate = CompletableDeferred<Unit>()
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> {
+                        gate.await() // never resolves until this test lets it - a blocking getter would hang here
+                        respond(encode(serverDoc), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine, dispatcher = Dispatchers.Unconfined)
+
+            assertEquals(
+                "CAISO_NORTH",
+                repository.getUserPreferences().getOrNull()!!.location,
+                "the unverified default, not the gated fetch's value"
+            )
+            assertTrue(
+                repository.getSyncSettings().getOrNull()!!.autoSyncEnabled,
+                "the default (true), not the gated fetch's false"
+            )
+            assertFalse(
+                repository.getParticipationSettings().enabled,
+                "the default (false), not the gated fetch's true"
+            )
+
+            gate.complete(Unit)
+        }
+
+    // --- ROUND 9 ITEM 3: a cleared token resets live state immediately -------------------------------
+
+    @Test
+    fun `a cleared token resets an already-subscribed collector immediately, with no further getter call`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val memberDoc = AppSettingsWire(preferences = UserPreferencesWire(location = "ERCOT"), updatedAt = 5)
+            val tokenStore = FakeTokenStore(initialToken = "member-token")
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> respond(encode(memberDoc), HttpStatusCode.OK, jsonHeaders)
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine, tokenStore = tokenStore)
+
+            val emissions = mutableListOf<UserPreferences>()
+            val baselineEmitted = CompletableDeferred<Unit>()
+            val resetEmitted = CompletableDeferred<Unit>()
+            val job = launch {
+                repository.observeUserPreferences().collect {
+                    emissions.add(it)
+                    if (it.location == "ERCOT") baselineEmitted.complete(Unit)
+                    if (it.location == "CAISO_NORTH" && baselineEmitted.isCompleted) resetEmitted.complete(Unit)
+                }
+            }
+            baselineEmitted.await()
+
+            tokenStore.clear() // sign-out / 401 elsewhere in the app - no getter call follows
+            resetEmitted.await() // confirms the reset reached this collector, without asserting on timing
+
+            assertEquals(
+                "CAISO_NORTH",
+                emissions.last().location,
+                "the already-subscribed collector must observe defaults immediately, without any getter call"
+            )
+            job.cancel()
+        }
+
+    // --- ROUND 9 ITEM 4: observeView's initial GET keeps the baseline despite a racing local edit ----
+
+    @Test
+    fun `observeView keeps the initial baseline when a local edit races ahead of it`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val serverDoc = AppSettingsWire(
+                preferences = UserPreferencesWire(location = "ERCOT", notificationsEnabled = false),
+                updatedAt = 5
+            )
+            val gate = CompletableDeferred<Unit>()
+            var getCount = 0
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> {
+                        getCount++
+                        if (getCount == 1) gate.await() // the very first GET: no cached baseline yet
+                        respond(encode(serverDoc), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    HttpMethod.Put -> throw IllegalStateException("offline for this test") // the edit stays dirty
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine, dispatcher = Dispatchers.Unconfined)
+
+            val emissions = mutableListOf<UserPreferences>()
+            val reachedBaseline = CompletableDeferred<UserPreferences>()
+            val job = launch {
+                repository.observeUserPreferences().collect {
+                    emissions.add(it)
+                    if (it.location == "ERCOT" && !reachedBaseline.isCompleted) reachedBaseline.complete(it)
+                }
+            }
+            assertEquals(1, emissions.size, "the first emission (defaults) must land before the network reply")
+
+            // Races ahead of the in-flight initial fetch (started by observeView's subscribe
+            // above); its own flush attempt gets a baseline from the second (ungated) GET and then
+            // fails to PUT (offline), so the edit stays dirty rather than being committed.
+            repository.updateTheme("dark")
+
+            gate.complete(Unit) // the initial GET resolves after the edit bumped the generation
+            val afterBaseline = reachedBaseline.await()
+
+            job.cancel()
+            assertEquals("ERCOT", afterBaseline.location, "the fetched baseline must be kept, not discarded")
+            assertFalse(afterBaseline.notificationsEnabled, "another untouched server field must also survive")
+            assertEquals("dark", afterBaseline.theme, "the dirty edit made during the fetch must still be merged on top")
         }
 }

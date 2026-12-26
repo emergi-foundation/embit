@@ -1,6 +1,6 @@
 package eco.emergi.embit.domain.usecases.analytics
 
-import eco.emergi.embit.domain.repositories.IAnalyticsRepository
+import eco.emergi.embit.domain.repositories.IAnalyticsConsentRepository
 import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -14,7 +14,7 @@ import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Whether crash reporting consent is currently granted. Re-subscribes to
- * [IAnalyticsRepository.getAnalyticsConsent] every time [ObserveAuthStateUseCase] emits a new
+ * [IAnalyticsConsentRepository.getAnalyticsConsent] every time [ObserveAuthStateUseCase] emits a new
  * [eco.emergi.embit.domain.models.AuthState] - sign-in, sign-out, or anything else - instead of
  * collecting the consent flow once at app start. A consent source keyed on the current user
  * (e.g. a Firestore document) may only emit for whichever user was signed in when it was first
@@ -33,7 +33,7 @@ import kotlin.time.Duration.Companion.milliseconds
 @OptIn(ExperimentalCoroutinesApi::class)
 class ObserveCrashReportingConsentUseCase(
     private val observeAuthStateUseCase: ObserveAuthStateUseCase,
-    private val analyticsRepository: IAnalyticsRepository
+    private val analyticsRepository: IAnalyticsConsentRepository
 ) {
     operator fun invoke(): Flow<Boolean> =
         observeAuthStateUseCase()

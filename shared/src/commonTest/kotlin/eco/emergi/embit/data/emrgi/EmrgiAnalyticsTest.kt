@@ -2,7 +2,6 @@ package eco.emergi.embit.data.emrgi
 
 import eco.emergi.embit.domain.models.AnalyticsConsent
 import eco.emergi.embit.domain.repositories.FakeAnalyticsRepository
-import eco.emergi.embit.domain.repositories.IAnalyticsRepository
 import eco.emergi.embit.platform.ApiConfig
 import eco.emergi.embit.platform.DefaultSignedOutSignal
 import eco.emergi.embit.platform.FakeTokenStore
@@ -211,7 +210,7 @@ class EmrgiAnalyticsTest {
             val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
             // Simulates a sign-out racing the (suspending) consent lookup: by the time it
             // resolves, the bearer that passed the pre-lookup check has been cleared.
-            val repo = object : IAnalyticsRepository {
+            val repo = object : eco.emergi.embit.domain.repositories.IAnalyticsConsentRepository {
                 override fun getAnalyticsConsent(): Flow<AnalyticsConsent> = flow {
                     tokenStore.clear()
                     emit(AnalyticsConsent.fullConsent())
@@ -220,14 +219,7 @@ class EmrgiAnalyticsTest {
                 override suspend fun updateAnalyticsConsent(consent: AnalyticsConsent): Result<Unit> =
                     Result.success(Unit)
 
-                override suspend fun saveDailyHealthMetrics(date: String, metrics: Map<String, Any>): Result<Unit> =
-                    Result.success(Unit)
-
-                override suspend fun saveDeviceProfile(deviceId: String, profile: Map<String, Any>): Result<Unit> =
-                    Result.success(Unit)
-
-                override suspend fun contributeToGlobalStats(date: String, stats: Map<String, Any>): Result<Unit> =
-                    Result.success(Unit)
+                override suspend fun retryPendingWrites(): Result<Unit> = Result.success(Unit)
             }
             val analytics = EmrgiAnalytics(apiClient, repo, tokenStore)
 

@@ -7,6 +7,7 @@ import eco.emergi.embit.domain.models.ParticipationSettings
 import eco.emergi.embit.domain.models.SyncSettings
 import eco.emergi.embit.domain.models.UserPreferences
 import eco.emergi.embit.domain.repositories.IAnalyticsConsentRepository
+import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IParticipationSettingsRepository
 import eco.emergi.embit.domain.repositories.ISyncSettingsRepository
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
@@ -17,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -42,11 +44,19 @@ import kotlinx.serialization.json.Json
  * A write is flushed with `PUT`'s own optimistic concurrency: a 409 means another device changed
  * the document first, so [retryFlushAfterConflict] re-fetches it and re-applies only the locally
  * dirty keys before retrying once more - the server's value wins for every other key.
+ *
+ * [memberKey] buckets the cache by the signed-in account's stable Firebase uid ([authRepository]),
+ * never by the bearer itself - a bearer refresh (the same account, a new token string) must never
+ * look like a member switch and clear a pending edit or the cached document (card EMBIT-A5, round
+ * 9). [tokenStore]'s own `tokenFlow` is also collected in [scope] so a sign-out or a 401 clears
+ * the signed-out member's cache immediately, even if nothing calls a getter afterwards (see
+ * [clearActiveMemberCacheOnSignOut]).
  */
 class EmrgiAppSettingsRepository(
     private val apiClient: EmrgiApiClient,
     private val syncStateStore: SyncStateStore,
     private val tokenStore: TokenStore,
+    private val authRepository: IAuthRepository,
     dispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : IUserPreferencesRepository, ISyncSettingsRepository, IParticipationSettingsRepository, IAnalyticsConsentRepository {
 
@@ -63,11 +73,21 @@ class EmrgiAppSettingsRepository(
 
     /**
      * The bucket [serverDocCache] and [dirtyCache] are persisted under: [LOCAL_MEMBER_KEY]
-     * before any sign-in, else a stable (non-reversible) hash of the current bearer so two
-     * members signed into the same device never see each other's cache (see
+     * before any sign-in, else a stable (non-reversible) hash of the signed-in account's Firebase
+     * uid, so two members signed into the same device never see each other's cache (see
      * [loadIfNeededLocked]).
      */
     private var activeMemberKey: String = LOCAL_MEMBER_KEY
+
+    init {
+        // Reacts to a sign-out/401 (tokenStore.tokenFlow -> null) as soon as it happens, rather
+        // than waiting for the next getter call to notice via loadIfNeededLocked.
+        scope.launch {
+            tokenStore.tokenFlow.collect { token ->
+                if (token == null) clearActiveMemberCacheOnSignOut()
+            }
+        }
+    }
 
     // --- IUserPreferencesRepository -----------------------------------------------------------
 
@@ -154,11 +174,18 @@ class EmrgiAppSettingsRepository(
 
     override suspend fun retryPendingWrites(): Result<Unit> = attemptFlush()
 
-    // --- Reads: cache-first, with a blocking first fetch or a background refresh ----------------
+    // --- Reads: always cache-first, the fetch itself never blocks the caller ---------------------
 
+    /**
+     * Returns the cached (or, on an empty cache, default-plus-dirty-edits) view immediately and
+     * kicks off a fetch in [scope] rather than awaiting it - so a one-shot getter (e.g.
+     * [getUserPreferences]) never blocks the caller on the network, exactly like [observeView]
+     * (card EMBIT-A5, round 9). Callers that need the real baseline to be in before they proceed
+     * (e.g. [doFlush]) fetch it explicitly themselves instead of relying on this to block.
+     */
     private suspend fun currentView(): AppSettingsWire {
         ensureLoaded()
-        maybeRefresh()
+        refreshInBackground()
         return mutex.withLock { mergeServerWithDirty(serverDocCache ?: AppSettingsWire(), dirtyCache) }
     }
 
@@ -167,13 +194,12 @@ class EmrgiAppSettingsRepository(
      * cold [observeUserPreferences]/[getAnalyticsConsent] subscriber's first emission is always
      * the cached document (or defaults, plus any already-dirty local edit, if the cache is empty)
      * rather than blocking on the network: [ensureLoaded] never makes a request, and the baseline
-     * fetch this triggers via [maybeRefreshInBackground] always runs in [scope], never on the
-     * collector itself - unlike [currentView], which a caller needing a real baseline (not just an
-     * immediate, possibly-stale emission) can still await.
+     * fetch this triggers via [refreshInBackground] always runs in [scope], never on the
+     * collector itself.
      */
     private fun observeView(): Flow<AppSettingsWire> = flow {
         ensureLoaded()
-        maybeRefreshInBackground()
+        refreshInBackground()
         emitAll(visibleFlow)
     }
 
@@ -203,16 +229,11 @@ class EmrgiAppSettingsRepository(
      *    after the switch (the same guard [applyFetchedDoc]/[finishFlush] use for a stale GET).
      */
     private suspend fun loadIfNeededLocked() {
-        val currentKey = memberKey(tokenStore.getToken())
+        val currentKey = memberKey()
         if (loaded) {
             if (currentKey == activeMemberKey) return
             if (activeMemberKey != LOCAL_MEMBER_KEY) {
-                syncStateStore.clear(serverDocKey(activeMemberKey))
-                syncStateStore.clear(dirtyKey(activeMemberKey))
-                serverDocCache = null
-                dirtyCache = DirtyEdits()
-                generation += 1
-                visibleFlow.value = AppSettingsWire()
+                clearActiveMemberCacheLocked()
             } else {
                 syncStateStore.clear(dirtyKey(LOCAL_MEMBER_KEY))
                 activeMemberKey = currentKey
@@ -227,9 +248,57 @@ class EmrgiAppSettingsRepository(
         loaded = true
     }
 
-    /** A stable, non-reversible per-session cache bucket: never the bearer itself, so a plain
-     * (unencrypted) [SyncStateStore] row never holds a usable credential. */
-    private fun memberKey(token: String?): String = token?.let(::fnv1a64Hex) ?: LOCAL_MEMBER_KEY
+    /**
+     * A stable, non-reversible per-session cache bucket, keyed on the signed-in account's own
+     * identity - [IAuthRepository.getCurrentUser]'s Firebase uid - rather than the emrgi bearer
+     * itself: refreshing that bearer (the same account, a new token string) must stay in the same
+     * bucket (card EMBIT-A5, round 9), and hashing rather than persisting the uid directly means a
+     * plain (unencrypted) [SyncStateStore] row never holds a usable credential either. No token at
+     * all (never signed in, or signed out) always means [LOCAL_MEMBER_KEY], regardless of what
+     * [IAuthRepository] reports - without a bearer this device cannot talk to the backend, so it
+     * must never be treated as if it were some specific member's session.
+     */
+    private suspend fun memberKey(): String {
+        if (tokenStore.getToken() == null) return LOCAL_MEMBER_KEY
+        return authRepository.getCurrentUser()?.uid?.let(::fnv1a64Hex) ?: LOCAL_MEMBER_KEY
+    }
+
+    /**
+     * Must be called while holding [mutex], with [activeMemberKey] still pointing at the real
+     * member's bucket being left (by an explicit switch in [loadIfNeededLocked], or a reactive
+     * sign-out/401 in [clearActiveMemberCacheOnSignOut]). Clears that bucket's persisted cache and
+     * resets the in-memory/live state so it can never leak into whoever/whatever comes next.
+     * [generation] is bumped so an in-flight fetch or flush started under the old session is
+     * discarded if it lands after this (the same guard [applyFetchedDoc]/[finishFlush] use for a
+     * stale GET). Does not itself reassign [activeMemberKey] - the caller decides what bucket (and
+     * whether [loaded]) comes next.
+     */
+    private suspend fun clearActiveMemberCacheLocked() {
+        syncStateStore.clear(serverDocKey(activeMemberKey))
+        syncStateStore.clear(dirtyKey(activeMemberKey))
+        serverDocCache = null
+        dirtyCache = DirtyEdits()
+        generation += 1
+        visibleFlow.value = AppSettingsWire()
+    }
+
+    /**
+     * Reacts to [tokenStore]'s `tokenFlow` going null (sign-out or a 401 elsewhere in the app) as
+     * soon as it happens, rather than waiting for the next getter call to notice via
+     * [loadIfNeededLocked] - so an already-subscribed [observeUserPreferences]/[getAnalyticsConsent]
+     * collector observes defaults right away, with no further getter call needed (card EMBIT-A5,
+     * round 9). [loaded] is reset (not left true) so the next access still does a full reload -
+     * e.g. picking up whatever was already cached in the [LOCAL_MEMBER_KEY] bucket from before
+     * this member ever signed in - instead of short-circuiting on "nothing changed".
+     */
+    private suspend fun clearActiveMemberCacheOnSignOut() {
+        mutex.withLock {
+            if (!loaded || activeMemberKey == LOCAL_MEMBER_KEY) return@withLock
+            clearActiveMemberCacheLocked()
+            activeMemberKey = LOCAL_MEMBER_KEY
+            loaded = false
+        }
+    }
 
     /**
      * Must be called while holding [mutex], with [activeMemberKey] already set to a real
@@ -248,19 +317,12 @@ class EmrgiAppSettingsRepository(
         persistDirty(dirtyCache)
     }
 
-    /** No cached server doc yet: fetch (and wait) so a real baseline exists. Otherwise, refresh
-     * the cache for next time without making this read wait on the network. Local-only mode
-     * (no token) never makes a request either way. */
-    private suspend fun maybeRefresh() {
+    /** Kicks off a fetch in [scope] without ever blocking the caller - whether the cache is
+     * already warm ([scheduleBackgroundRefresh]) or still empty ([scheduleInitialFetch]). Local-
+     * only mode (no token) never makes a request either way. */
+    private suspend fun refreshInBackground() {
         if (tokenStore.getToken() == null) return
-        if (serverDocCache == null) fetchAndStore() else scheduleBackgroundRefresh()
-    }
-
-    /** Like [maybeRefresh], but never blocks on the network even when the cache is empty - used by
-     * [observeView] so a cold Flow collector's first emission never waits on a baseline fetch. */
-    private suspend fun maybeRefreshInBackground() {
-        if (tokenStore.getToken() == null) return
-        scheduleBackgroundRefresh()
+        if (serverDocCache == null) scheduleInitialFetch() else scheduleBackgroundRefresh()
     }
 
     /**
@@ -270,11 +332,14 @@ class EmrgiAppSettingsRepository(
      * regardless of [generation] - any edit recorded in the meantime is still merged on top via
      * the latest [dirtyCache] - and only discards it if the member switched or something else
      * (a flush, a concurrent fetch) already populated [serverDocCache] while this one was in
-     * flight.
+     * flight. Runs in [scope] rather than being awaited here, so neither [currentView] nor
+     * [observeView] ever blocks on this fetch (card EMBIT-A5, round 9).
      */
-    private suspend fun fetchAndStore() {
+    private suspend fun scheduleInitialFetch() {
         val memberAtStart = mutex.withLock { activeMemberKey }
-        fetchFromServer().onSuccess { doc -> applyInitialFetchedDoc(doc, memberAtStart) }
+        scope.launch {
+            fetchFromServer().onSuccess { doc -> applyInitialFetchedDoc(doc, memberAtStart) }
+        }
     }
 
     private suspend fun scheduleBackgroundRefresh() {
@@ -431,7 +496,8 @@ class EmrgiAppSettingsRepository(
 
 /**
  * 64-bit FNV-1a, hex-encoded. Not cryptographic - only used to bucket an on-device cache per
- * bearer without ever persisting the bearer itself in plain (unencrypted) [SyncStateStore].
+ * account without ever persisting the account's Firebase uid itself in plain (unencrypted)
+ * [SyncStateStore].
  */
 private fun fnv1a64Hex(value: String): String {
     var hash = -3750763034362895579L // FNV offset basis
