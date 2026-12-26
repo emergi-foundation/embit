@@ -21,10 +21,15 @@ import kotlin.random.Random
  * - Add authentication (username/password -> access token)
  * - Implement actual HTTP requests
  * - Handle rate limiting and caching
+ *
+ * Without a real [apiKey], this provider has no live data source. [allowSampleData] (wired from
+ * the platform's debug/release build type, see [eco.emergi.embit.platform.GridConfig]) decides
+ * what happens then: debug builds may fall back to labeled sample data, release builds must
+ * report the grid status as unavailable rather than show a number that looks real.
  */
 class WattTimeProvider(
     private val apiKey: String? = null,
-    private val useMockData: Boolean = true  // Set to false when API key is available
+    private val allowSampleData: Boolean = false
 ) : IGridDataProvider {
 
     override val providerName: String = "WattTime"
@@ -41,15 +46,22 @@ class WattTimeProvider(
     }
 
     override suspend fun fetchGridStatus(location: String): Result<GridStatus> {
-        return if (useMockData || apiKey == null) {
-            // Placeholder: Return mock data until API integration is complete
-            Result.success(generatePlaceholderGridStatus(location))
-        } else {
-            // TODO: Implement real API call
-            // 1. Get access token: POST /login
-            // 2. Get region from location: GET /ba-from-loc?latitude={lat}&longitude={lon}
-            // 3. Get real-time data: GET /index?ba={region}
-            Result.failure(Exception("WattTime API integration not yet implemented"))
+        return when {
+            apiKey == null && allowSampleData ->
+                // No real provider configured, but this build is allowed to show labeled
+                // sample data (debug builds only - see WattTimeProvider's class doc).
+                Result.success(generatePlaceholderGridStatus(location).copy(isSampleData = true))
+            apiKey == null ->
+                // No real provider and sample data is not allowed (release builds): report
+                // unavailable rather than return a number that looks like a live reading.
+                Result.failure(Exception("Grid status not available"))
+            else -> {
+                // TODO: Implement real API call
+                // 1. Get access token: POST /login
+                // 2. Get region from location: GET /ba-from-loc?latitude={lat}&longitude={lon}
+                // 3. Get real-time data: GET /index?ba={region}
+                Result.failure(Exception("WattTime API integration not yet implemented"))
+            }
         }
     }
 

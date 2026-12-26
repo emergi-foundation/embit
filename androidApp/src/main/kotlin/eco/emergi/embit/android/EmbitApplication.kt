@@ -3,6 +3,7 @@ package eco.emergi.embit.android
 import android.app.Application
 import dagger.hilt.android.HiltAndroidApp
 import eco.emergi.embit.android.di.apiConfigModule
+import eco.emergi.embit.android.di.gridConfigModule
 import eco.emergi.embit.android.di.sentryConfigModule
 import eco.emergi.embit.android.services.AppStateManager
 import eco.emergi.embit.android.services.BatteryWorkScheduler
@@ -68,7 +69,8 @@ class EmbitApplication : Application() {
                 sharedModule,
                 platformModule(),
                 apiConfigModule,
-                sentryConfigModule
+                sentryConfigModule,
+                gridConfigModule
             )
         }
 

@@ -6,6 +6,7 @@ import eco.emergi.embit.domain.models.*
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IGridDataProvider
 import eco.emergi.embit.domain.repositories.IGridDataRepository
+import eco.emergi.embit.platform.GridConfig
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -21,7 +22,11 @@ class GridDataRepository(
     private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance(),
     private val authRepository: IAuthRepository,
     private val userPreferencesRepository: eco.emergi.embit.domain.repositories.IUserPreferencesRepository,
-    private val gridDataProvider: IGridDataProvider = WattTimeProvider(useMockData = true)
+    gridConfig: GridConfig,
+    private val gridDataProvider: IGridDataProvider = WattTimeProvider(
+        apiKey = gridConfig.wattTimeApiKey,
+        allowSampleData = gridConfig.allowSampleData
+    )
 ) : IGridDataRepository {
 
     override suspend fun getCurrentGridStatus(location: String): Result<GridStatus> {

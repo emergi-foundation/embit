@@ -37,6 +37,12 @@ val devApiBaseUrl = localProperties.getProperty("embit.apiBaseUrl") ?: "https://
 // reporting disabled (SentryCrashReporter is a no-op for a blank DSN).
 fun sentryDsn(envVar: String) = System.getenv(envVar) ?: ""
 
+// WattTime API key comes from a CI/local secret (WATTTIME_API_KEY), never committed. Empty by
+// default; GridConfigModule treats a blank key as "no provider configured" (WattTimeProvider
+// then reports grid status as unavailable instead of showing sample data as if it were real,
+// except in debug builds where labeled sample data is allowed).
+val wattTimeApiKey = System.getenv("WATTTIME_API_KEY") ?: ""
+
 android {
     namespace = "eco.emergi.embit.android"
     compileSdk = 35
@@ -93,6 +99,7 @@ android {
             buildConfigField("boolean", "ENABLE_LOGGING", "true")
             buildConfigField("String", "API_BASE_URL", "\"$devApiBaseUrl\"")
             buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn("SENTRY_DSN_DEV")}\"")
+            buildConfigField("String", "WATTTIME_API_KEY", "\"$wattTimeApiKey\"")
         }
         create("staging") {
             dimension = "environment"
@@ -101,6 +108,7 @@ android {
             buildConfigField("boolean", "ENABLE_LOGGING", "true")
             buildConfigField("String", "API_BASE_URL", "\"https://staging.emrgi.coop\"")
             buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn("SENTRY_DSN_STAGING")}\"")
+            buildConfigField("String", "WATTTIME_API_KEY", "\"$wattTimeApiKey\"")
         }
         create("production") {
             dimension = "environment"
@@ -109,6 +117,7 @@ android {
             buildConfigField("boolean", "ENABLE_LOGGING", "false")
             buildConfigField("String", "API_BASE_URL", "\"https://www.emrgi.coop\"")
             buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn("SENTRY_DSN_PRODUCTION")}\"")
+            buildConfigField("String", "WATTTIME_API_KEY", "\"$wattTimeApiKey\"")
         }
     }
 

@@ -12,7 +12,8 @@ data class GridStatus(
     val carbonIntensity: CarbonIntensity,
     val pricing: GridPricing,
     val location: String, // e.g., "California", "Texas", etc.
-    val gridOperator: String? = null
+    val gridOperator: String? = null,
+    val isSampleData: Boolean = false // true when this status is placeholder/sample data, not a live reading
 )
 
 /**

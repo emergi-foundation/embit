@@ -124,11 +124,13 @@ actual fun platformModule(): Module = module {
         )
     }
 
-    // Grid Data Repository (Backend API)
+    // Grid Data Repository (Backend API). gridConfig comes from androidApp's BuildConfig via
+    // the gridConfigModule Koin module (mirrors apiConfigModule/sentryConfigModule).
     single<IGridDataRepository> {
         GridDataRepository(
             authRepository = get(),
-            userPreferencesRepository = get()
+            userPreferencesRepository = get(),
+            gridConfig = get()
         )
     }
 

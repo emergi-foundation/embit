@@ -85,6 +85,16 @@ fun GridStatusCard(
                 }
             }
 
+            // Sample data label (debug builds only - see WattTimeProvider/GridConfig)
+            if (gridStatus.isSampleData) {
+                Badge(containerColor = MaterialTheme.colorScheme.tertiaryContainer) {
+                    Text(
+                        text = "Sample data - not a live reading",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+
             HorizontalDivider()
 
             // Charging Recommendation
