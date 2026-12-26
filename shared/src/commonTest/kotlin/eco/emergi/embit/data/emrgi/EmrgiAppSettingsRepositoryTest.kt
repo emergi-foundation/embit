@@ -170,10 +170,18 @@ class EmrgiAppSettingsRepositoryTest {
         val repository = buildRepository(engine)
 
         // Cache-first: the live collector's first emission is the (empty-cache) default; the
-        // background fetch's result follows as the second, since the GET above resolves
-        // synchronously here - a one-shot `.first()` would only ever see the default.
+        // background fetch's result follows as the second. MockEngine resolves the GET on its
+        // own internal dispatcher rather than inline, so the second emission is awaited via a
+        // signal instead of asserted synchronously right after launching the collector.
         val emissions = mutableListOf<AnalyticsConsent>()
-        val job = launch { repository.getAnalyticsConsent().collect { emissions.add(it) } }
+        val secondEmission = CompletableDeferred<Unit>()
+        val job = launch {
+            repository.getAnalyticsConsent().collect {
+                emissions.add(it)
+                if (emissions.size == 2) secondEmission.complete(Unit)
+            }
+        }
+        secondEmission.await()
         assertEquals(2, emissions.size)
         assertFalse(emissions.last().analyticsEnabled)
 
@@ -700,12 +708,22 @@ class EmrgiAppSettingsRepositoryTest {
             val repository = buildRepository(engine, dispatcher = Dispatchers.Unconfined)
 
             val emissions = mutableListOf<UserPreferences>()
-            val job = launch { repository.observeUserPreferences().collect { emissions.add(it) } }
+            // MockEngine resolves the GET on its own internal dispatcher rather than inline, so
+            // the second emission (after the gate opens) is awaited via a signal instead of
+            // asserted synchronously right after completing the gate.
+            val secondEmission = CompletableDeferred<Unit>()
+            val job = launch {
+                repository.observeUserPreferences().collect {
+                    emissions.add(it)
+                    if (emissions.size == 2) secondEmission.complete(Unit)
+                }
+            }
 
             assertEquals(1, emissions.size, "the first emission must land before the network reply")
             assertEquals("CAISO_NORTH", emissions.first().location, "defaults, since the cache is empty and the fetch hasn't resolved yet")
 
             gate.complete(Unit)
+            secondEmission.await()
 
             assertEquals(2, emissions.size)
             assertEquals("ERCOT", emissions.last().location)
@@ -736,13 +754,23 @@ class EmrgiAppSettingsRepositoryTest {
         val repository = buildRepository(engine, tokenStore = tokenStore, syncStateStore = syncStateStore, dispatcher = Dispatchers.Unconfined)
 
         val emissions = mutableListOf<UserPreferences>()
-        val job = launch { repository.observeUserPreferences().collect { emissions.add(it) } }
+        // MockEngine resolves the GET on its own internal dispatcher rather than inline, so the
+        // second emission (after the gate opens) is awaited via a signal instead of asserted
+        // synchronously right after completing the gate.
+        val secondEmission = CompletableDeferred<Unit>()
+        val job = launch {
+            repository.observeUserPreferences().collect {
+                emissions.add(it)
+                if (emissions.size == 2) secondEmission.complete(Unit)
+            }
+        }
 
         assertEquals(1, emissions.size)
         assertEquals("dark", emissions.first().theme, "the dirty local edit applies even before the baseline fetch resolves")
         assertEquals("CAISO_NORTH", emissions.first().location, "still the default - the baseline hasn't been fetched yet")
 
         gate.complete(Unit)
+        secondEmission.await()
 
         assertEquals(2, emissions.size)
         assertEquals("ERCOT", emissions.last().location)
