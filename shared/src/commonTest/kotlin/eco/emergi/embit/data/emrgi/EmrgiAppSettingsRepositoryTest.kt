@@ -16,8 +16,11 @@ import eco.emergi.embit.platform.FakeTokenStore
 import eco.emergi.embit.platform.TokenStore
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
+import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -32,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -78,6 +82,38 @@ class EmrgiAppSettingsRepositoryTest {
         authRepository = authRepository,
         dispatcher = dispatcher
     )
+
+    /**
+     * Like [buildRepository], but binds both the repository's own [EmrgiAppSettingsRepository]
+     * scope (the sign-in collector, plus any scheduled baseline/background fetch) AND the Ktor
+     * [MockEngine]'s own request dispatch to this [TestScope]'s [TestScope.testScheduler], via the
+     * same [StandardTestDispatcher] instance - never [Dispatchers.Default]/`IO`/[Dispatchers.Unconfined].
+     * That makes every one of those steps advance only when this test calls [advanceUntilIdle],
+     * instead of racing a real dispatcher's wall-clock thread scheduling (card EMBIT-A21): a
+     * repository write or read that reaches the network must run inside its own `launch { ... }`,
+     * driven forward by [advanceUntilIdle] and then `join()`ed, rather than awaited directly.
+     */
+    private fun TestScope.buildDeterministicRepository(
+        handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
+        tokenStore: TokenStore = FakeTokenStore(initialToken = "token"),
+        syncStateStore: FakeSyncStateStore = FakeSyncStateStore(),
+        authRepository: IAuthRepository = FakeAuthRepository()
+    ): EmrgiAppSettingsRepository {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                addHandler(handler)
+                this.dispatcher = dispatcher
+            }
+        )
+        return buildRepository(
+            engine,
+            tokenStore = tokenStore,
+            syncStateStore = syncStateStore,
+            authRepository = authRepository,
+            dispatcher = dispatcher
+        )
+    }
 
     private fun encode(doc: AppSettingsWire): String = wireJson.encodeToString(AppSettingsWire.serializer(), doc)
 
@@ -535,26 +571,38 @@ class EmrgiAppSettingsRepositoryTest {
 
     @Test
     fun `theme set to the default value in local-only mode survives a later server value`() =
-        runTest(UnconfinedTestDispatcher()) {
+        runTest {
             // "system" is UserPreferencesWire's own default for `theme` - chosen deliberately so a
             // diff-against-baseline implementation would (wrongly) see "no change" and drop the edit.
             val serverDoc = AppSettingsWire(preferences = UserPreferencesWire(theme = "dark", location = "PJM"), updatedAt = 5)
             val tokenStore = FakeTokenStore(initialToken = null)
-            val engine = MockEngine { request ->
-                when (request.method) {
-                    HttpMethod.Get -> respond(encode(serverDoc), HttpStatusCode.OK, jsonHeaders)
-                    HttpMethod.Put -> respond(encode(decodeBody(request).copy(updatedAt = 6)), HttpStatusCode.OK, jsonHeaders)
-                    else -> error("unexpected ${request.method}")
-                }
-            }
-            val repository = buildRepository(engine, tokenStore = tokenStore)
+            val repository = buildDeterministicRepository(
+                { request ->
+                    when (request.method) {
+                        HttpMethod.Get -> respond(encode(serverDoc), HttpStatusCode.OK, jsonHeaders)
+                        HttpMethod.Put -> respond(encode(decodeBody(request).copy(updatedAt = 6)), HttpStatusCode.OK, jsonHeaders)
+                        else -> error("unexpected ${request.method}")
+                    }
+                },
+                tokenStore = tokenStore
+            )
 
             // Local-only edit, before ever signing in: explicitly sets `theme` to its own default.
+            // No network at all in local-only mode, so this (and the read right after it) never
+            // touches the repository's own scope or the engine - no advanceUntilIdle() needed yet.
             repository.updateTheme("system")
             assertEquals("system", repository.getUserPreferences().getOrNull()!!.theme)
 
             tokenStore.saveToken("token") // sign in: reveals the server's real document (theme = dark)
-            repository.retryPendingWrites()
+
+            // retryPendingWrites() now crosses onto the repository's own scope (the sign-in
+            // collector's bookkeeping) and the engine's dispatch (the baseline GET, then the PUT) -
+            // both bound to this test's own testScheduler (see buildDeterministicRepository), so
+            // launching it and draining the scheduler is the only thing that ever moves those steps
+            // forward, instead of a real dispatcher racing the test under CPU load (card EMBIT-A21).
+            val flush = launch { repository.retryPendingWrites() }
+            advanceUntilIdle()
+            flush.join()
 
             val afterSignIn = repository.getUserPreferences().getOrNull()!!
             assertEquals("system", afterSignIn.theme, "the explicit local edit survives even though it equals the default")
