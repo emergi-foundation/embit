@@ -28,12 +28,21 @@ declare -A SHA256SUMS=(
 asset="${os}_${arch}"
 sum="${SHA256SUMS[$asset]:?lint_workflows: no pinned checksum for ${asset}}"
 
+# macOS has no sha256sum; fall back to the BSD/macOS shasum equivalent.
+verify_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    echo "$1  $2" | sha256sum -c -
+  else
+    echo "$1  $2" | shasum -a 256 -c -
+  fi
+}
+
 if [ ! -x "$BIN" ]; then
   mkdir -p "$TOOLS_DIR"
   tmp="$(mktemp -d)"
   curl -fsSL -o "$tmp/actionlint.tar.gz" \
     "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/actionlint_${VERSION}_${asset}.tar.gz"
-  echo "${sum}  $tmp/actionlint.tar.gz" | sha256sum -c -
+  verify_sha256 "$sum" "$tmp/actionlint.tar.gz"
   tar xzf "$tmp/actionlint.tar.gz" -C "$TOOLS_DIR" actionlint
   rm -rf "$tmp"
 fi

@@ -20,5 +20,8 @@ if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
 fi
 
 sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+# sdkmanager --licenses closes stdin once every license is answered, which sends `yes` a SIGPIPE
+# (exit 141); with pipefail that would abort the script even though licenses were accepted fine,
+# so the pipeline's own exit status is ignored here.
+yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
 "$sdkmanager" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;34.0.0"
