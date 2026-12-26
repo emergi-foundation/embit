@@ -23,6 +23,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Embit">
 
+        <!-- Sentry auto-init disabled: SentryCrashReporter.updateConsent() initializes it
+             manually, only once crash-reporting consent is granted. -->
+        <meta-data android:name="io.sentry.auto-init" android:value="false" />
+
         <!-- Main Activity -->
         <activity
             android:name=".MainActivity"

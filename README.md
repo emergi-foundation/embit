@@ -80,11 +80,14 @@ card lands — see the "Ralph loop + emrgi integration" section of `CLAUDE.md`.
 
 ## Firebase scope
 
-Firebase is being scoped down to **Auth and Cloud Messaging only**. Firestore, Analytics, Remote
-Config, and Crashlytics are being replaced by the emrgi backend, emrgi feature flags/events, and
-Sentry, respectively. `androidApp/google-services.json` is gitignored and never committed; the
-Firebase Gradle plugins (`google-services`, `firebase-crashlytics`) are skipped at build time when
-it is absent, so the shared module and its unit tests never require it.
+Firebase is scoped down to **Auth and Cloud Messaging only**. Firestore (sync, preferences,
+feedback, VPP data) is still being replaced by the emrgi backend as the corresponding `EMBIT-B*`/
+`EMBIT-A*` cards land (see above); Analytics, Remote Config, and Crashlytics have already been
+replaced by `EmrgiAnalytics` (`POST /api/v1/events`), `EmrgiFeatureFlags` (`GET /api/v1/me/flags`),
+and Sentry (`SentryCrashReporter`) respectively — card EMBIT-A7. `androidApp/google-services.json`
+is gitignored and never committed; the `google-services` Gradle plugin is skipped at build time
+when it is absent, so the shared module and its unit tests never require it. There is no
+Crashlytics Gradle plugin any more.
 
 ## Release
 

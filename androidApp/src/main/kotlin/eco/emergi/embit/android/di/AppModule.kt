@@ -7,6 +7,8 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import eco.emergi.embit.android.services.AppStateManager
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
+import eco.emergi.embit.domain.repositories.ICrashReporter
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.platform.TokenStore
@@ -15,6 +17,11 @@ import javax.inject.Singleton
 
 /**
  * Hilt module for app-level services and managers.
+ *
+ * [EmrgiAnalytics] and [ICrashReporter] are Koin singletons (they depend on Koin-only types -
+ * see the DI boundary note in EmbitApplication), bridged here via [org.koin.java.KoinJavaComponent.inject]
+ * so Hilt-constructed classes (WorkManager `@HiltWorker`s) can still receive them through
+ * ordinary constructor injection.
  */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -36,5 +43,19 @@ object AppModule {
             bidirectionalSyncUseCase = bidirectionalSyncUseCase,
             getSyncSettingsUseCase = getSyncSettingsUseCase
         )
+    }
+
+    @Provides
+    @Singleton
+    fun provideEmrgiAnalytics(): EmrgiAnalytics {
+        val analytics: EmrgiAnalytics by inject(EmrgiAnalytics::class.java)
+        return analytics
+    }
+
+    @Provides
+    @Singleton
+    fun provideCrashReporter(): ICrashReporter {
+        val crashReporter: ICrashReporter by inject(ICrashReporter::class.java)
+        return crashReporter
     }
 }

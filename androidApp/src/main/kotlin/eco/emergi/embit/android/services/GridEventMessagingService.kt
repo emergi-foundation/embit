@@ -3,7 +3,7 @@ package eco.emergi.embit.android.services
 import android.util.Log
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import eco.emergi.embit.android.analytics.VppAnalytics
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
 import eco.emergi.embit.domain.models.*
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import eco.emergi.embit.domain.repositories.IVppRepository
@@ -33,7 +33,7 @@ import org.koin.core.component.inject
  */
 class GridEventMessagingService : FirebaseMessagingService(), KoinComponent {
 
-    private val vppAnalytics: VppAnalytics by inject()
+    private val emrgiAnalytics: EmrgiAnalytics by inject()
     private val vppControlExecutor: VppControlExecutor by inject()
     private val userPreferencesRepository: IUserPreferencesRepository by inject()
     private val vppRepository: IVppRepository by inject()
@@ -64,7 +64,6 @@ class GridEventMessagingService : FirebaseMessagingService(), KoinComponent {
                 TYPE_VPP_COMMAND -> handleVppCommand(remoteMessage.data)
                 else -> {
                     Log.w(TAG, "Unknown message type: $messageType")
-                    vppAnalytics.logVppError("unknown_message_type", "Type: $messageType")
                 }
             }
         }
@@ -98,17 +97,15 @@ class GridEventMessagingService : FirebaseMessagingService(), KoinComponent {
                 )
 
                 Log.d(TAG, "Grid event received: ${event.eventId} (${event.priority})")
-                vppAnalytics.logGridEventReceived(event)
+                emrgiAnalytics.track(
+                    EmrgiAnalytics.VPP_EVENT_SHOWN,
+                    mapOf("event_id" to event.eventId, "priority" to event.priority.name)
+                )
 
                 // Check if user has VPP participation enabled
                 val preferences = userPreferencesRepository.getUserPreferences().getOrNull()
                 if (preferences?.vppParticipationEnabled != true) {
                     Log.d(TAG, "VPP participation disabled by user")
-                    vppAnalytics.logParticipationDecision(
-                        eventId = event.eventId,
-                        participated = false,
-                        reason = "user_disabled"
-                    )
                     return@launch
                 }
 
@@ -141,12 +138,10 @@ class GridEventMessagingService : FirebaseMessagingService(), KoinComponent {
 
                 Log.d(TAG, "Event executed: ${performance.reductionWatts}W reduced (${performance.reductionPercentage}%)")
 
-                vppAnalytics.logParticipationDecision(
-                    eventId = event.eventId,
-                    participated = true,
-                    reason = "automated_response"
+                emrgiAnalytics.track(
+                    EmrgiAnalytics.VPP_EVENT_PARTICIPATED,
+                    mapOf("event_id" to event.eventId)
                 )
-                vppAnalytics.logEventPerformance(performance)
 
                 // Report performance back to server (via VPP repository)
                 // This would send the metrics to your backend
@@ -154,11 +149,6 @@ class GridEventMessagingService : FirebaseMessagingService(), KoinComponent {
 
             } catch (e: Exception) {
                 Log.e(TAG, "Error handling grid event", e)
-                vppAnalytics.logVppError(
-                    errorType = "grid_event_handling",
-                    errorMessage = e.message ?: "Unknown error",
-                    eventId = data["event_id"]
-                )
             }
         }
     }

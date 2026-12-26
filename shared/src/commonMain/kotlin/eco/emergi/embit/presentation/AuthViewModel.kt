@@ -1,5 +1,6 @@
 package eco.emergi.embit.presentation
 
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
 import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.domain.models.AuthResult
 import eco.emergi.embit.domain.models.AuthState
@@ -34,6 +35,7 @@ class AuthViewModel(
     private val deviceIdentity: DeviceIdentity,
     private val signedOutSignal: SignedOutSignal,
     private val userPreferencesRepository: IUserPreferencesRepository,
+    private val emrgiAnalytics: EmrgiAnalytics,
     private val viewModelScope: CoroutineScope
 ) {
     private val _uiState = MutableStateFlow<AuthUiState>(AuthUiState.Initial)
@@ -188,6 +190,7 @@ class AuthViewModel(
         if (exchangedForUid == user.uid) return
 
         _currentUser.value = user
+        emrgiAnalytics.track(EmrgiAnalytics.LOGIN_REQUESTED)
 
         val idToken = authRepository.getIdToken()
         if (idToken == null) {
@@ -198,6 +201,7 @@ class AuthViewModel(
         when (val state = sessionRepository.exchange(idToken, deviceIdentity.getOrCreateDeviceId())) {
             AuthState.SignedIn -> {
                 exchangedForUid = user.uid
+                emrgiAnalytics.track(EmrgiAnalytics.LOGIN_COMPLETED)
                 // isNewUser is set before authState/uiState flip to their "signed in" value:
                 // a collector reacting to either of those (e.g. LoginScreen's
                 // LaunchedEffect(authState) reading isNewUser to decide where to navigate) must
@@ -246,6 +250,10 @@ class AuthViewModel(
     fun signOut() {
         viewModelScope.launch {
             _uiState.value = AuthUiState.Loading
+
+            // Flush while the bearer/consent are still valid, before clearing the session
+            // below - a partial queued batch must go out on sign-out, not be dropped by it.
+            emrgiAnalytics.flush()
 
             signOutUseCase()
                 .onSuccess {

@@ -10,14 +10,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
-import eco.emergi.embit.android.analytics.AnalyticsManager
-import eco.emergi.embit.android.analytics.RemoteConfigManager
 import eco.emergi.embit.android.ui.EmbitApp
 import eco.emergi.embit.android.ui.theme.EmbitTheme
+import eco.emergi.embit.data.emrgi.EmrgiAnalytics
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
+import kotlinx.coroutines.launch
+import org.koin.android.ext.android.inject
 import org.koin.compose.koinInject
-import javax.inject.Inject
 
 /**
  * Main activity for the Embit app.
@@ -26,11 +27,9 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
-    @Inject
-    lateinit var analyticsManager: AnalyticsManager
-
-    @Inject
-    lateinit var remoteConfigManager: RemoteConfigManager
+    // Koin, not Hilt: EmrgiAnalytics depends on Koin-only types (EmrgiApiClient, TokenStore),
+    // which Hilt's graph cannot resolve (see EmbitApplication's DI boundary note).
+    private val emrgiAnalytics: EmrgiAnalytics by inject()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,12 +50,15 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    EmbitApp(
-                        analyticsManager = analyticsManager,
-                        remoteConfigManager = remoteConfigManager
-                    )
+                    EmbitApp()
                 }
             }
         }
+    }
+
+    /** Flushes any queued analytics while the app is still authenticated/consented. */
+    override fun onStop() {
+        super.onStop()
+        lifecycleScope.launch { emrgiAnalytics.flush() }
     }
 }

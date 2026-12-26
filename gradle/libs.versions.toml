@@ -18,8 +18,8 @@ hilt = "2.52"
 hilt-navigation = "1.2.0"
 google-services = "4.4.2"
 firebase-bom = "33.5.1"
-firebase-crashlytics-plugin = "3.0.2"
 play-services-auth = "21.2.0"
+sentry-android = "8.48.0"
 mockk = "1.13.8"
 turbine = "1.0.0"
 jacoco = "0.8.11"
@@ -86,15 +86,16 @@ hilt-compiler = { module = "com.google.dagger:hilt-compiler", version.ref = "hil
 hilt-navigation-compose = { module = "androidx.hilt:hilt-navigation-compose", version.ref = "hilt-navigation" }
 hilt-work = "androidx.hilt:hilt-work:1.2.0"
 
-# Firebase
+# Firebase (Auth + Cloud Messaging only; Analytics/Crashlytics/Remote Config are replaced by
+# the emrgi backend's flags/events and Sentry - see EmrgiFeatureFlags, EmrgiAnalytics, SentryCrashReporter)
 firebase-bom = { module = "com.google.firebase:firebase-bom", version.ref = "firebase-bom" }
 firebase-auth = { module = "com.google.firebase:firebase-auth" }
 firebase-firestore = { module = "com.google.firebase:firebase-firestore" }
-firebase-analytics = { module = "com.google.firebase:firebase-analytics" }
-firebase-crashlytics = { module = "com.google.firebase:firebase-crashlytics" }
-firebase-config = { module = "com.google.firebase:firebase-config" }
 firebase-messaging = { module = "com.google.firebase:firebase-messaging" }
 play-services-auth = { module = "com.google.android.gms:play-services-auth", version.ref = "play-services-auth" }
+
+# Sentry
+sentry-android = { module = "io.sentry:sentry-android", version.ref = "sentry-android" }
 
 # Testing
 androidx-test-junit = "androidx.test.ext:junit:1.2.1"
@@ -117,4 +118,3 @@ jetbrainsCompose = { id = "org.jetbrains.compose", version.ref = "compose-plugin
 sqldelight = { id = "app.cash.sqldelight", version.ref = "sqldelight" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
 googleServices = { id = "com.google.gms.google-services", version.ref = "google-services" }
-firebaseCrashlytics = { id = "com.google.firebase.crashlytics", version.ref = "firebase-crashlytics-plugin" }
