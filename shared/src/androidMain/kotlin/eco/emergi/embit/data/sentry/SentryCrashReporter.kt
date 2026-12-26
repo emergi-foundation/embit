@@ -22,7 +22,7 @@ class SentryCrashReporter(
         if (config.dsn.isBlank()) return
 
         if (granted && !initialized) {
-            bridge.init(context, config.dsn)
+            bridge.init(context, config.dsn, config.environment)
             initialized = true
         } else if (!granted && initialized) {
             bridge.close()

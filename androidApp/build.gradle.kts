@@ -7,6 +7,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.hilt)
     alias(libs.plugins.googleServices) apply false
+    alias(libs.plugins.sentry)
     id("kotlin-kapt")
 }
 
@@ -146,6 +147,27 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+// Sentry Gradle plugin: uploads the ProGuard/R8 mapping file for a minified release build so a
+// crash's obfuscated class/method names become readable in Sentry. SENTRY_AUTH_TOKEN is read
+// from the environment only - never written to BuildConfig, so it never lands in the APK/AAB or
+// in a buildConfigField, and GitHub Actions masks it in logs because it is injected via `env:`.
+// autoUploadProguardMapping is only true when a token is present, so a build without one (local
+// dev, a fork PR, the dev/QA/staging workflows) never attempts - and never fails on - an upload;
+// the production and release CI workflows instead fail *before* invoking Gradle when the token
+// secret is missing (scripts/check_required_secret.sh), since a minified release must never ship
+// silently without a readable mapping file.
+sentry {
+    org.set(System.getenv("SENTRY_ORG") ?: "")
+    projectName.set(System.getenv("SENTRY_PROJECT") ?: "")
+    authToken.set(System.getenv("SENTRY_AUTH_TOKEN") ?: "")
+    autoUploadProguardMapping.set(System.getenv("SENTRY_AUTH_TOKEN") != null)
+    includeProguardMapping.set(true)
+    // sentry-android is already declared explicitly below, pinned via libs.versions.toml.
+    autoInstallation {
+        enabled.set(false)
     }
 }
 

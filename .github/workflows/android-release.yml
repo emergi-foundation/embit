@@ -65,7 +65,29 @@ jobs:
       #       -Pandroid.injected.signing.key.alias=$KEY_ALIAS \
       #       -Pandroid.injected.signing.key.password=$KEY_PASSWORD
 
+      # Like android-production.yml, this ships a minified/obfuscated build: a missing
+      # SENTRY_DSN_PRODUCTION or SENTRY_AUTH_TOKEN fails the build rather than shipping a
+      # release with crash reporting off, or with an unreadable (un-mapped) crash trace.
+      # EMBIT-R2 will replace this workflow's signing/publishing with Gradle Play Publisher;
+      # carry these two checks and the Sentry env wiring forward into that rewrite.
+      - name: Check SENTRY_DSN_PRODUCTION
+        env:
+          SENTRY_DSN_PRODUCTION: ${{ secrets.SENTRY_DSN_PRODUCTION }}
+        run: bash scripts/check_required_secret.sh SENTRY_DSN_PRODUCTION "$SENTRY_DSN_PRODUCTION" fail
+
+      - name: Check SENTRY_AUTH_TOKEN
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: bash scripts/check_required_secret.sh SENTRY_AUTH_TOKEN "$SENTRY_AUTH_TOKEN" fail
+
       - name: Build Production Release APK (unsigned)
+        env:
+          SENTRY_DSN_PRODUCTION: ${{ secrets.SENTRY_DSN_PRODUCTION }}
+          # Read from the environment only; never written to BuildConfig, so it never lands in
+          # the APK, and GitHub Actions masks it in logs because it is injected via `env:`.
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
         run: ./gradlew :androidApp:assembleProductionRelease --stacktrace
 
       - name: Upload Production Release APK
