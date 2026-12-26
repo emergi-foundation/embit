@@ -1,12 +1,17 @@
 package eco.emergi.embit.android.services
 
 import android.content.Context
+import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
+import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.models.SyncInterval
 import eco.emergi.embit.domain.models.SyncSettings
 import eco.emergi.embit.domain.repositories.IAppSettingsRepository
+import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
+import eco.emergi.embit.platform.DefaultSignedOutSignal
+import eco.emergi.embit.platform.SignedOutSignal
 import eco.emergi.embit.platform.TokenStore
 import io.mockk.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -45,9 +50,12 @@ class AppStateManagerTest {
     private lateinit var context: Context
     private lateinit var tokenFlow: MutableStateFlow<String?>
     private lateinit var tokenStore: TokenStore
+    private lateinit var sessionRepository: EmrgiSessionRepository
     private lateinit var bidirectionalSyncUseCase: BidirectionalSyncUseCase
     private lateinit var getSyncSettingsUseCase: GetSyncSettingsUseCase
     private lateinit var appSettingsRepository: IAppSettingsRepository
+    private lateinit var authRepository: IAuthRepository
+    private lateinit var signedOutSignal: SignedOutSignal
     private lateinit var appStateManager: AppStateManager
     private val scheduledDataSyncContexts = mutableListOf<Context>()
     private val scheduledDataSyncSettings = mutableListOf<SyncSettings>()
@@ -59,9 +67,14 @@ class AppStateManagerTest {
         tokenStore = mockk {
             every { tokenFlow } returns this@AppStateManagerTest.tokenFlow
         }
+        sessionRepository = mockk()
         bidirectionalSyncUseCase = mockk()
         getSyncSettingsUseCase = mockk()
         appSettingsRepository = mockk()
+        authRepository = mockk(relaxed = true)
+        // A real signal (not a mock) so a test can emit() straight into AppStateManager's own
+        // collector with no AuthViewModel involved at all.
+        signedOutSignal = DefaultSignedOutSignal()
         scheduledDataSyncContexts.clear()
         scheduledDataSyncSettings.clear()
         coEvery { getSyncSettingsUseCase() } returns Result.success(SyncSettings())
@@ -69,13 +82,20 @@ class AppStateManagerTest {
         // observe()-driven reschedule (round 10 item 3) never sees an extra scheduleDataSync call.
         every { getSyncSettingsUseCase.observe() } returns flowOf(SyncSettings())
         coEvery { appSettingsRepository.retryPendingWrites() } returns Result.success(Unit)
+        // Default: the stored bearer is confirmed good against GET /api/v1/me (EMBIT-A18);
+        // tests below override this to exercise the gating itself.
+        coEvery { sessionRepository.restoreSession() } returns AuthState.SignedIn
+        coEvery { authRepository.signOut() } returns Result.success(Unit)
 
         appStateManager = AppStateManager(
             context = context,
             tokenStore = tokenStore,
+            sessionRepository = sessionRepository,
             bidirectionalSyncUseCase = bidirectionalSyncUseCase,
             getSyncSettingsUseCase = getSyncSettingsUseCase,
             appSettingsRepository = appSettingsRepository,
+            authRepository = authRepository,
+            signedOutSignal = signedOutSignal,
             dispatcher = testDispatcher,
             scheduleDataSync = { ctx, settings ->
                 scheduledDataSyncContexts.add(ctx)
@@ -337,4 +357,86 @@ class AppStateManagerTest {
 
         assertTrue(scheduledDataSyncContexts.isEmpty())
     }
+
+    // -------------------------------------- Validate the bearer before the first sync (A18/A2)
+
+    @Test
+    fun `test restoreSession runs before the first automatic sync`() = runTest(testDispatcher) {
+        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+        appStateManager.initialize()
+        tokenFlow.value = "stored-bearer-from-disk"
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        coVerifyOrder {
+            sessionRepository.restoreSession()
+            bidirectionalSyncUseCase(any(), any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `test a stored bearer that GET slash me rejects never triggers a sync`() = runTest(testDispatcher) {
+        coEvery { sessionRepository.restoreSession() } returns AuthState.Unauthenticated
+
+        appStateManager.initialize()
+        tokenFlow.value = "revoked-bearer-from-disk"
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        coVerify(exactly = 0) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { appSettingsRepository.retryPendingWrites() }
+    }
+
+    @Test
+    fun `test a transient restoreSession failure skips sync for this bearer-presence event`() =
+        runTest(testDispatcher) {
+            // A network error or 5xx on GET /api/v1/me (EmrgiSessionRepository.restoreSession
+            // returns null) is not evidence the bearer was rejected; it must simply not be
+            // treated as good enough to sync yet either.
+            coEvery { sessionRepository.restoreSession() } returns null
+
+            appStateManager.initialize()
+            tokenFlow.value = "stored-bearer-from-disk"
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            coVerify(exactly = 0) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+        }
+
+    @Test
+    fun `test a verified bearer still triggers exactly one sync`() = runTest(testDispatcher) {
+        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+        appStateManager.initialize()
+        tokenFlow.value = "stored-bearer-from-disk"
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+    }
+
+    // ------------------------------- App-scoped Firebase sign-out on a 401 (A18, no ViewModel)
+
+    @Test
+    fun `test the signed-out signal signs out of Firebase with no ViewModel involved`() =
+        runTest(testDispatcher) {
+            appStateManager.initialize()
+
+            // Drives the app-scoped handler directly: no AuthViewModel exists anywhere in
+            // this test, yet the Firebase sign-out must still happen.
+            signedOutSignal.emit()
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            coVerify(exactly = 1) { authRepository.signOut() }
+        }
+
+    @Test
+    fun `test a signal emitted before initialize is still handled (replay-safe)`() =
+        runTest(testDispatcher) {
+            // The signal can race app startup; initialize() must not miss a 401 that fired
+            // just before it started collecting.
+            signedOutSignal.emit()
+
+            appStateManager.initialize()
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            coVerify(exactly = 1) { authRepository.signOut() }
+        }
 }

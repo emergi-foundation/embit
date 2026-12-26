@@ -34,7 +34,6 @@ import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.usecases.auth.*
 import eco.emergi.embit.platform.DeviceIdentity
-import eco.emergi.embit.platform.SignedOutSignal
 import eco.emergi.embit.platform.auth.GoogleSignInManager
 import eco.emergi.embit.presentation.AuthUiState
 import eco.emergi.embit.presentation.AuthViewModel
@@ -75,7 +74,6 @@ fun LoginScreen(
     val authRepository: IAuthRepository = koinInject()
     val sessionRepository: EmrgiSessionRepository = koinInject()
     val deviceIdentity: DeviceIdentity = koinInject()
-    val signedOutSignal: SignedOutSignal = koinInject()
     val userPreferencesRepository: eco.emergi.embit.domain.repositories.IUserPreferencesRepository = koinInject()
     val emrgiAnalytics: eco.emergi.embit.data.emrgi.EmrgiAnalytics = koinInject()
 
@@ -92,7 +90,6 @@ fun LoginScreen(
             authRepository = authRepository,
             sessionRepository = sessionRepository,
             deviceIdentity = deviceIdentity,
-            signedOutSignal = signedOutSignal,
             userPreferencesRepository = userPreferencesRepository,
             emrgiAnalytics = emrgiAnalytics,
             viewModelScope = scope

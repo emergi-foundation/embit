@@ -8,10 +8,13 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import eco.emergi.embit.android.services.AppStateManager
 import eco.emergi.embit.data.emrgi.EmrgiAnalytics
+import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.domain.repositories.IAppSettingsRepository
+import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.ICrashReporter
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
+import eco.emergi.embit.platform.SignedOutSignal
 import eco.emergi.embit.platform.TokenStore
 import org.koin.java.KoinJavaComponent.inject
 import javax.inject.Singleton
@@ -35,16 +38,22 @@ object AppModule {
     ): AppStateManager {
         // Get Koin dependencies
         val tokenStore: TokenStore by inject(TokenStore::class.java)
+        val sessionRepository: EmrgiSessionRepository by inject(EmrgiSessionRepository::class.java)
         val bidirectionalSyncUseCase: BidirectionalSyncUseCase by inject(BidirectionalSyncUseCase::class.java)
         val getSyncSettingsUseCase: GetSyncSettingsUseCase by inject(GetSyncSettingsUseCase::class.java)
         val appSettingsRepository: IAppSettingsRepository by inject(IAppSettingsRepository::class.java)
+        val authRepository: IAuthRepository by inject(IAuthRepository::class.java)
+        val signedOutSignal: SignedOutSignal by inject(SignedOutSignal::class.java)
 
         return AppStateManager(
             context = context,
             tokenStore = tokenStore,
+            sessionRepository = sessionRepository,
             bidirectionalSyncUseCase = bidirectionalSyncUseCase,
             getSyncSettingsUseCase = getSyncSettingsUseCase,
-            appSettingsRepository = appSettingsRepository
+            appSettingsRepository = appSettingsRepository,
+            authRepository = authRepository,
+            signedOutSignal = signedOutSignal
         )
     }
 
