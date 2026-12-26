@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# test_check_required_secret.sh — exercises every outcome of check_required_secret.sh without a
-# real secret: warn+empty passes with a warning, fail+empty fails, any mode with a value passes.
+# test_check_required_secret.sh — exercises every outcome of check_required_secret.sh. No secret
+# value is needed: warn+empty passes with a warning, fail+empty fails, any mode with a value passes.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 rc=0
