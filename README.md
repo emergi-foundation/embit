@@ -61,6 +61,11 @@ It checks that no `build/` output or secrets (`google-services.json`, `keystore.
 `:androidApp:testDevDebugUnitTest`, and the shared-module JaCoCo coverage gate via Gradle without
 a daemon.
 
+`android-ci.yml`'s `test` job additionally runs `scripts/secret_scan.py` (a no-literal-credential
+check over every tracked file — `scripts/test_secret_scan.py` is its own self-test) and
+`scripts/test_check_required_secret.sh` (self-test for `scripts/check_required_secret.sh`, the
+script each workflow uses to warn or fail on a missing Sentry secret; see "CI/CD secrets" below).
+
 ## Backend integration (emrgi)
 
 Embit is being integrated into the [emrgi](https://emrgi.coop) stack. The shared module talks to
@@ -117,6 +122,19 @@ exercises the Firebase-enabled build path.
 | `KEYSTORE_BASE64` | `android-production.yml` | Base64-encoded release keystore (`.jks`) |
 | `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` | `android-production.yml` | Release signing credentials |
 | `FIREBASE_APP_ID`, `FIREBASE_SERVICE_CREDENTIALS` | `android-qa.yml`, `android-release.yml` | Firebase App Distribution upload |
+| `SENTRY_DSN_DEV` | `android-ci.yml` | Dev-flavor Sentry DSN; missing only **warns** (`scripts/check_required_secret.sh ... warn`) |
+| `SENTRY_DSN_STAGING` | `android-qa.yml` (warns), `android-staging.yml` (**fails**) | Staging-flavor Sentry DSN |
+| `SENTRY_DSN_PRODUCTION` | `android-production.yml`, `android-release.yml` | Production-flavor Sentry DSN; missing **fails** the build |
+| `SENTRY_AUTH_TOKEN` | `android-production.yml`, `android-release.yml` | Authenticates the Sentry Gradle plugin's ProGuard/R8 mapping upload; missing **fails** the build (a minified release must never ship with mapping upload silently disabled). Never written to `BuildConfig` — read from the environment only, so it never lands in the app or (GitHub Actions masks `env:`-injected secrets) the logs |
+
+`SENTRY_ORG` and `SENTRY_PROJECT` are plain (non-secret) **repository variables**, not secrets —
+set them under **Settings → Secrets and variables → Actions → Variables** if the Sentry Gradle
+plugin's default resolution doesn't already find the right org/project. A build with a blank
+`SENTRY_DSN_*` is not an error by itself: `SentryCrashReporter` just never initializes Sentry (see
+`CLAUDE.md`'s "Ralph loop + emrgi integration" section); it is these CI workflows, not the Gradle
+build, that decide whether a blank DSN is acceptable for that pipeline. See
+[`docs/SENTRY_RUNBOOK.md`](docs/SENTRY_RUNBOOK.md) for how to send and find a test crash once the
+secrets are set.
 
 ## Contributing
 

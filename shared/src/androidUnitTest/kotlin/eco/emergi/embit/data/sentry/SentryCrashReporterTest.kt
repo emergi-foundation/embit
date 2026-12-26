@@ -16,10 +16,12 @@ private class FakeSentryBridge : SentryBridge {
     val tags = mutableListOf<Pair<String, String>>()
     val userIds = mutableListOf<String?>()
     var lastDsn: String? = null
+    var lastEnvironment: String? = null
 
-    override fun init(context: Context, dsn: String) {
+    override fun init(context: Context, dsn: String, environment: String) {
         initCount += 1
         lastDsn = dsn
+        lastEnvironment = environment
     }
 
     override fun close() {
@@ -47,8 +49,11 @@ class SentryCrashReporterTest {
 
     private val context: Context = mockk(relaxed = true)
 
-    private fun reporter(dsn: String, bridge: FakeSentryBridge = FakeSentryBridge()) =
-        SentryCrashReporter(context, SentryConfig(dsn), bridge) to bridge
+    private fun reporter(
+        dsn: String,
+        environment: String = "staging",
+        bridge: FakeSentryBridge = FakeSentryBridge()
+    ) = SentryCrashReporter(context, SentryConfig(dsn, environment), bridge) to bridge
 
     @Test
     fun `consent off never initializes Sentry and drops events`() {
@@ -100,6 +105,15 @@ class SentryCrashReporterTest {
         assertEquals(listOf("breadcrumb"), bridge.breadcrumbs)
         assertEquals(listOf("k" to "v"), bridge.tags)
         assertEquals(listOf<String?>("user-1"), bridge.userIds.toList())
+    }
+
+    @Test
+    fun `consent granted passes this flavor's environment to Sentry init`() {
+        val (reporter, bridge) = reporter(dsn = "https://key@sentry.example/1", environment = "staging")
+
+        reporter.updateConsent(true)
+
+        assertEquals("staging", bridge.lastEnvironment)
     }
 
     @Test
