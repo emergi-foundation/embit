@@ -64,7 +64,8 @@ class EmrgiAnalyticsTest {
     @Test
     fun `a partial batch of 3 events is delivered in a single request below the 50 threshold`() =
         runTest(UnconfinedTestDispatcher()) {
-            val (analytics, batchSizes) = buildAnalytics()
+            val repo = FakeAnalyticsRepository(initialConsent = AnalyticsConsent.fullConsent())
+            val (analytics, batchSizes) = buildAnalytics(analyticsRepository = repo)
 
             analytics.track("embit_app_open")
             analytics.track("embit_login_requested")
@@ -76,7 +77,8 @@ class EmrgiAnalyticsTest {
 
     @Test
     fun `more than 50 queued events are sent in batches of at most 50`() = runTest(UnconfinedTestDispatcher()) {
-        val (analytics, batchSizes) = buildAnalytics()
+        val repo = FakeAnalyticsRepository(initialConsent = AnalyticsConsent.fullConsent())
+        val (analytics, batchSizes) = buildAnalytics(analyticsRepository = repo)
 
         repeat(51) { analytics.track("embit_app_open") }
         analytics.flush()
@@ -86,11 +88,36 @@ class EmrgiAnalyticsTest {
 
     @Test
     fun `an empty queue is not flushed at all`() = runTest(UnconfinedTestDispatcher()) {
-        val (analytics, batchSizes) = buildAnalytics()
+        val repo = FakeAnalyticsRepository(initialConsent = AnalyticsConsent.fullConsent())
+        val (analytics, batchSizes) = buildAnalytics(analyticsRepository = repo)
 
         analytics.flush()
 
         assertTrue(batchSizes.isEmpty())
+    }
+
+    @Test
+    fun `flush sends nothing when a bearer is present but no consent document has ever been stored`() =
+        runTest(UnconfinedTestDispatcher()) {
+            // FakeAnalyticsRepository() defaults to AnalyticsConsent.default() - the same value
+            // a real consent source (e.g. Firestore) produces when no document exists yet.
+            val (analytics, batchSizes) = buildAnalytics()
+
+            analytics.track("embit_app_open")
+            analytics.flush()
+
+            assertTrue(batchSizes.isEmpty(), "no stored consent decision must be treated as denied, not granted")
+        }
+
+    @Test
+    fun `flush proceeds once consent has been explicitly granted`() = runTest(UnconfinedTestDispatcher()) {
+        val repo = FakeAnalyticsRepository(initialConsent = AnalyticsConsent.fullConsent())
+        val (analytics, batchSizes) = buildAnalytics(analyticsRepository = repo)
+
+        analytics.track("embit_app_open")
+        analytics.flush()
+
+        assertEquals(listOf(1), batchSizes)
     }
 
     @Test
