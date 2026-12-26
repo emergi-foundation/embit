@@ -58,12 +58,20 @@ jobs:
           echo "**SHA-1:** \`$SHA1\`" >> $GITHUB_STEP_SUMMARY
           echo "**Ensure this is added to Firebase Console!**" >> $GITHUB_STEP_SUMMARY
 
+      # A QA build is a debug/testing channel: a missing SENTRY_DSN_STAGING only warns, it never
+      # blocks QA distribution (see SentryCrashReporter — a blank DSN is just a no-op reporter).
+      - name: Check SENTRY_DSN_STAGING
+        env:
+          SENTRY_DSN_STAGING: ${{ secrets.SENTRY_DSN_STAGING }}
+        run: bash scripts/check_required_secret.sh SENTRY_DSN_STAGING "$SENTRY_DSN_STAGING" warn
+
       - name: Build Staging Debug APK
         env:
           KEYSTORE_FILE: /home/runner/debug.keystore
           KEYSTORE_PASSWORD: android
           KEY_ALIAS: androiddebugkey
           KEY_PASSWORD: android
+          SENTRY_DSN_STAGING: ${{ secrets.SENTRY_DSN_STAGING }}
         run: ./gradlew :androidApp:assembleStagingDebug --stacktrace
 
       - name: Upload Staging Debug APK

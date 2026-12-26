@@ -21,7 +21,7 @@ class GridDataRepository(
     private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance(),
     private val authRepository: IAuthRepository,
     private val userPreferencesRepository: eco.emergi.embit.domain.repositories.IUserPreferencesRepository,
-    private val gridDataProvider: IGridDataProvider = WattTimeProvider(useMockData = true)
+    private val gridDataProvider: IGridDataProvider = WattTimeProvider()
 ) : IGridDataRepository {
 
     override suspend fun getCurrentGridStatus(location: String): Result<GridStatus> {

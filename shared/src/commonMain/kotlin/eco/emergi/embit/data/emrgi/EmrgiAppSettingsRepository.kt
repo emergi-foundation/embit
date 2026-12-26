@@ -48,9 +48,14 @@ import kotlinx.serialization.json.Json
  * [memberKey] buckets the cache by the signed-in account's stable Firebase uid ([authRepository]),
  * never by the bearer itself - a bearer refresh (the same account, a new token string) must never
  * look like a member switch and clear a pending edit or the cached document (card EMBIT-A5, round
- * 9). [tokenStore]'s own `tokenFlow` is also collected in [scope] so a sign-out or a 401 clears
- * the signed-out member's cache immediately, even if nothing calls a getter afterwards (see
- * [clearActiveMemberCacheOnSignOut]).
+ * 9). [tokenStore]'s own `tokenFlow` is also collected in [scope] so a sign-out, a 401, or a
+ * (possibly conflated) switch straight to a different member's token clears the signed-out
+ * member's cache immediately, even if nothing calls a getter afterwards (see
+ * [clearActiveMemberCacheOnSignOut] and [reactToPossibleMemberSwitch]). A flush in progress does
+ * not rely on that collector alone, though: [stillCurrent] re-derives [memberKey] fresh from the
+ * live [tokenStore]/[authRepository] before every `PUT`, so a flush can never be committed under a
+ * different member's bearer than the one it started under even if the collector's own bookkeeping
+ * hasn't caught up yet (card EMBIT-A20).
  */
 class EmrgiAppSettingsRepository(
     private val apiClient: EmrgiApiClient,
@@ -79,13 +84,68 @@ class EmrgiAppSettingsRepository(
      */
     private var activeMemberKey: String = LOCAL_MEMBER_KEY
 
+    /**
+     * The last token value this repository has observed from [tokenStore], read synchronously
+     * (via [kotlinx.coroutines.flow.StateFlow.value], not the suspending collector below) at
+     * construction time so it reflects whatever token was current the instant this repository
+     * was built - before [handleTokenFlowUpdate] ever gets a chance to run. See
+     * [handleTokenFlowUpdate] for why that matters (card EMBIT-A20).
+     */
+    private var lastKnownToken: String? = tokenStore.tokenFlow.value
+
     init {
-        // Reacts to a sign-out/401 (tokenStore.tokenFlow -> null) as soon as it happens, rather
-        // than waiting for the next getter call to notice via loadIfNeededLocked.
+        // Reacts to tokenStore.tokenFlow as soon as it changes, rather than waiting for the next
+        // getter call to notice via loadIfNeededLocked.
         scope.launch {
-            tokenStore.tokenFlow.collect { token ->
-                if (token == null) clearActiveMemberCacheOnSignOut()
-            }
+            tokenStore.tokenFlow.collect { token -> handleTokenFlowUpdate(token) }
+        }
+    }
+
+    /**
+     * A [kotlinx.coroutines.flow.StateFlow] conflates emissions nobody is actively collecting:
+     * if this repository's own collector coroutine above hasn't been scheduled yet (e.g. a test
+     * dispatcher that never yielded, or just unlucky scheduling), a sign-out immediately followed
+     * by a different member's sign-in can be collapsed into a single non-null -> non-null jump,
+     * with the intermediate null never observed here at all. Relying solely on "token went null"
+     * (as before) would then never notice the switch happened, which is exactly the hole
+     * [doFlush]/[stillCurrent] independently guard against for an in-flight flush - but an
+     * already-subscribed [observeUserPreferences]/[getAnalyticsConsent] collector still deserves
+     * to reset promptly rather than wait for the next getter call, so any non-null token that
+     * differs from the previously observed one is treated the same as an explicit sign-out +
+     * sign-in via [reactToPossibleMemberSwitch]. A same-account bearer refresh (card EMBIT-A5,
+     * round 9 item 1) still changes the token string on every emission, but is still a no-op
+     * there: it re-derives the real account from [memberKey], never from the token string itself.
+     */
+    private suspend fun handleTokenFlowUpdate(token: String?) {
+        val previous = lastKnownToken
+        lastKnownToken = token
+        if (token == null) {
+            clearActiveMemberCacheOnSignOut()
+        } else if (previous != null && previous != token) {
+            reactToPossibleMemberSwitch()
+        }
+    }
+
+    /**
+     * Re-derives [memberKey] from the now-current bearer and clears the previously active
+     * member's cache if it turns out to point at a different bucket than [activeMemberKey] - the
+     * same comparison [loadIfNeededLocked] performs on every read, run here proactively so an
+     * already-subscribed collector resets without needing a further getter call. Unlike an
+     * earlier version of this method, this never short-circuits on `!loaded`: a switch that lands
+     * while a baseline fetch is still in flight (so this repository hasn't finished its first load
+     * for the bucket it is about to leave) must still bump [generation] and move
+     * [activeMemberKey] off that bucket - otherwise [applyInitialFetchedDoc]/[applyFetchedDoc]
+     * would see their own stale `memberAtStart`/`generation` snapshot still matches once that
+     * fetch lands, and apply the departed member's document on top of whoever is active now
+     * (card EMBIT-A20, round 2 item 2).
+     */
+    private suspend fun reactToPossibleMemberSwitch() {
+        mutex.withLock {
+            val currentKey = memberKey()
+            if (currentKey == activeMemberKey) return@withLock
+            if (activeMemberKey != LOCAL_MEMBER_KEY) clearActiveMemberCacheLocked()
+            activeMemberKey = currentKey
+            loaded = false
         }
     }
 
@@ -410,15 +470,13 @@ class EmrgiAppSettingsRepository(
         }
         if (attempt.dirty.keys.isEmpty()) return Result.success(Unit)
 
-        val baseline = attempt.cachedServer ?: run {
-            val fetched = fetchFromServer().getOrNull() ?: return Result.success(Unit)
-            // The baseline GET is the only network await before putToServer when there was no
-            // cached baseline yet - re-check here that neither a sign-out/401 nor a sign-in raced
-            // ahead of it, so this PUT can never go out under a different account's bearer than
-            // the one that made the edit (card EMBIT-A5, round 10 item 2).
-            if (!stillCurrent(attempt)) return Result.success(Unit)
-            fetched
-        }
+        val baseline = attempt.cachedServer ?: fetchFromServer().getOrNull() ?: return Result.success(Unit)
+        // Re-checked immediately before every putToServer - not only when a baseline fetch was
+        // needed: a cached baseline still means this flush could have been queued behind another
+        // (e.g. flushMutex) for long enough that the session changed without ever hitting the
+        // network in between, so skipping this check there would PUT under a different member's
+        // bearer than the one that made the edit (card EMBIT-A20, round 2 item 1).
+        if (!stillCurrent(attempt)) return Result.success(Unit)
         val merged = mergeServerWithDirty(baseline, attempt.dirty)
         return when (val result = putToServer(merged.copy(updatedAt = baseline.updatedAt))) {
             is EmrgiResult.Success -> finishFlush(result.data, attempt.generation)
@@ -439,9 +497,25 @@ class EmrgiAppSettingsRepository(
         }
     }
 
-    /** True while neither a member switch nor another flush/fetch has moved past [attempt]'s snapshot. */
+    /**
+     * True while neither a member switch nor another flush/fetch has moved past [attempt]'s
+     * snapshot. [activeMemberKey] alone is not enough: it is only updated when something calls
+     * [loadIfNeededLocked] (a getter) or the reactive [tokenStore] collector actually runs, and a
+     * [kotlinx.coroutines.flow.StateFlow] conflates emissions that collector isn't actively
+     * consuming - a sign-out immediately followed by a different member's sign-in can land here
+     * with [activeMemberKey] never having noticed, even though the bearer has already moved on
+     * (card EMBIT-A20). Re-deriving [memberKey] fresh - rather than trusting [activeMemberKey] -
+     * re-reads [tokenStore] and [authRepository] live, so this binds every flush to the actual
+     * session it started under regardless of whether that bookkeeping ever caught up. A
+     * same-account bearer refresh still passes this check: [memberKey] hashes the stable account
+     * uid, never the token string itself.
+     */
     private suspend fun stillCurrent(attempt: FlushAttempt): Boolean =
-        mutex.withLock { generation == attempt.generation && activeMemberKey == attempt.memberKey }
+        mutex.withLock {
+            generation == attempt.generation &&
+                activeMemberKey == attempt.memberKey &&
+                memberKey() == attempt.memberKey
+        }
 
     /**
      * Only clears the dirty cache when no newer local edit raced ahead of this flush (see
@@ -521,7 +595,10 @@ class EmrgiAppSettingsRepository(
  * started with, taken under [EmrgiAppSettingsRepository.mutex]. Re-checked ([EmrgiAppSettingsRepository.stillCurrent])
  * after every network await so a flush that raced a member switch (sign-out/401, or a different
  * member signing in) never reaches `putToServer` under the new member's bearer (card EMBIT-A5,
- * round 10 item 2).
+ * round 10 item 2). [stillCurrent] re-derives the live member key rather than trusting only
+ * [EmrgiAppSettingsRepository.activeMemberKey]'s own bookkeeping, so this still holds even when a
+ * conflated [kotlinx.coroutines.flow.StateFlow] emission hid the sign-out/sign-in from the
+ * repository's reactive `tokenFlow` collector (card EMBIT-A20).
  */
 private data class FlushAttempt(
     val dirty: DirtyEdits,

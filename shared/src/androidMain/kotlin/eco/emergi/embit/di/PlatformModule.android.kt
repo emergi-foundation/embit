@@ -13,6 +13,7 @@ import eco.emergi.embit.data.firebase.FirebaseFeedbackRepository
 import eco.emergi.embit.data.local.DatabaseDriverFactory
 import eco.emergi.embit.data.repositories.VppRepositoryImpl
 import eco.emergi.embit.data.sentry.SentryCrashReporter
+import eco.emergi.embit.domain.api.providers.WattTimeProvider
 import eco.emergi.embit.domain.repositories.BatteryMonitorServiceFactory
 import eco.emergi.embit.domain.repositories.IAnalyticsConsentRepository
 import eco.emergi.embit.domain.repositories.IAnalyticsRepository
@@ -20,6 +21,7 @@ import eco.emergi.embit.domain.repositories.IAppSettingsRepository
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.ICrashReporter
 import eco.emergi.embit.domain.repositories.IFeedbackRepository
+import eco.emergi.embit.domain.repositories.IGridDataProvider
 import eco.emergi.embit.domain.repositories.IGridDataRepository
 import eco.emergi.embit.domain.repositories.IParticipationSettingsRepository
 import eco.emergi.embit.domain.repositories.ISyncRepository
@@ -124,11 +126,20 @@ actual fun platformModule(): Module = module {
         )
     }
 
+    // Grid Data Provider (WattTime); config (API key, debug flag) comes from androidApp's
+    // BuildConfig via the gridProviderConfigModule Koin module (mirrors apiConfigModule). Sample
+    // data is only ever generated in a debug build with no API key configured - see
+    // WattTimeProvider.fromConfig.
+    single<IGridDataProvider> {
+        WattTimeProvider.fromConfig(get())
+    }
+
     // Grid Data Repository (Backend API)
     single<IGridDataRepository> {
         GridDataRepository(
             authRepository = get(),
-            userPreferencesRepository = get()
+            userPreferencesRepository = get(),
+            gridDataProvider = get()
         )
     }
 

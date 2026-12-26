@@ -12,7 +12,11 @@ data class GridStatus(
     val carbonIntensity: CarbonIntensity,
     val pricing: GridPricing,
     val location: String, // e.g., "California", "Texas", etc.
-    val gridOperator: String? = null
+    val gridOperator: String? = null,
+    // True when these values are placeholder/sample data rather than a real provider reading.
+    // Only ever true in debug builds (see WattTimeProvider.fromConfig); the grid UI must label
+    // the reading as a sample whenever this is true.
+    val isSample: Boolean = false
 )
 
 /**
