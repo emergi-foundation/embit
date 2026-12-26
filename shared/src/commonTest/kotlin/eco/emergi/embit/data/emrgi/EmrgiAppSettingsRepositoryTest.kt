@@ -1451,41 +1451,52 @@ class EmrgiAppSettingsRepositoryTest {
 
     @Test
     fun `a member switch mid-fetch still discards that fetch's result`() =
-        runTest(UnconfinedTestDispatcher()) {
+        runTest {
             val memberADoc = AppSettingsWire(preferences = UserPreferencesWire(location = "ERCOT"), updatedAt = 5)
             val tokenStore = FakeTokenStore(initialToken = "member-a-token")
             val authRepository = FakeAuthRepository(currentUser = User(uid = "member-a"))
             val gate = CompletableDeferred<Unit>()
             val reachedGet = CompletableDeferred<Unit>()
-            val engine = MockEngine { request ->
-                when (request.method) {
-                    HttpMethod.Get -> {
-                        reachedGet.complete(Unit)
-                        gate.await() // delays member A's baseline GET
-                        respond(encode(memberADoc), HttpStatusCode.OK, jsonHeaders)
+            // buildDeterministicRepository binds both the repository's own scope (the tokenFlow
+            // collector that reacts to the sign-in below) and the MockEngine's own request
+            // dispatch to this test's testScheduler, so every step below is driven forward only by
+            // advanceUntilIdle() - never by a real dispatcher racing this test under CPU load
+            // (card EMBIT-A21).
+            val repository = buildDeterministicRepository(
+                { request ->
+                    when (request.method) {
+                        HttpMethod.Get -> {
+                            reachedGet.complete(Unit)
+                            gate.await() // delays member A's baseline GET
+                            respond(encode(memberADoc), HttpStatusCode.OK, jsonHeaders)
+                        }
+                        else -> error("unexpected ${request.method}")
                     }
-                    else -> error("unexpected ${request.method}")
-                }
-            }
-            val repository = buildRepository(
-                engine,
+                },
                 tokenStore = tokenStore,
-                authRepository = authRepository,
-                dispatcher = Dispatchers.Unconfined
+                authRepository = authRepository
             )
 
-            // Member A's first read kicks off the gated baseline fetch.
+            // Member A's first read kicks off the gated baseline fetch (in the repository's own
+            // scope); draining the scheduler runs it up to the point where it parks on the gate,
+            // inside the MockEngine's own request dispatch.
             val job = launch { repository.getUserPreferences() }
+            advanceUntilIdle()
             reachedGet.await()
 
             // B signs in directly while A's baseline GET is still in flight - no observed null in
             // between, so this is reactToPossibleMemberSwitch's own path (not the sign-out one),
             // the one this item hardens against ever skipping the generation bump / activeMemberKey
             // update that applyInitialFetchedDoc relies on to discard A's in-flight fetch below.
+            // Draining the scheduler again lets the repository's own tokenFlow collector (bound to
+            // the same testScheduler) actually react to it, rather than this test assuming it ran
+            // inline on a real dispatcher.
             authRepository.currentUser = User(uid = "member-b")
             tokenStore.saveToken("member-b-token")
+            advanceUntilIdle()
 
             gate.complete(Unit) // A's delayed GET now lands, after the switch
+            advanceUntilIdle()
             job.join()
 
             assertEquals(
