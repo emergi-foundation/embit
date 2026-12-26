@@ -35,6 +35,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -1310,5 +1311,139 @@ class EmrgiAppSettingsRepositoryTest {
                 "the already-subscribed collector must reset on a direct non-null token jump to a different account"
             )
             job.cancel()
+        }
+
+    // --- EMBIT-A20 ROUND 2 ITEM 1: the live-session check runs before EVERY putToServer ------------
+
+    @Test
+    fun `a cached-baseline flush queued behind another aborts on a switch`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val tokenStore = FakeTokenStore(initialToken = "member-a-token")
+            val authRepository = FakeAuthRepository(currentUser = User(uid = "member-a"))
+            val syncStateStore = FakeSyncStateStore()
+            var putCount = 0
+            val puts = mutableListOf<AppSettingsWire>()
+            val putGate = CompletableDeferred<Unit>()
+            // Confirms job1's PUT request has actually reached the engine (and so already took its
+            // own FlushAttempt snapshot, before job2 or the switch below) - MockEngine resolves
+            // requests on its own internal dispatcher rather than inline, so this cannot be assumed
+            // just from launch() ordering alone.
+            val reachedSecondPut = CompletableDeferred<Unit>()
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> respond(encode(AppSettingsWire(updatedAt = 1)), HttpStatusCode.OK, jsonHeaders)
+                    HttpMethod.Put -> {
+                        putCount++
+                        // Only the edit under test (the 2nd PUT attempt) is held in flight - the
+                        // warm-up PUT below must settle immediately so it can populate
+                        // serverDocCache before job1/job2 ever run.
+                        if (putCount > 1) {
+                            reachedSecondPut.complete(Unit)
+                            putGate.await()
+                        }
+                        val body = decodeBody(request)
+                        puts.add(body)
+                        respond(encode(body.copy(updatedAt = body.updatedAt + 1)), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            // The repository's own tokenFlow collector runs on its own independent
+            // StandardTestDispatcher (its own scheduler, not this test's testScheduler), so it
+            // never gets a chance to run during this test - activeMemberKey never catches up to
+            // the switch below, exactly the stale bookkeeping stillCurrent's live memberKey()
+            // re-derivation must guard against on its own.
+            val repository = buildRepository(
+                engine,
+                tokenStore = tokenStore,
+                syncStateStore = syncStateStore,
+                authRepository = authRepository,
+                dispatcher = StandardTestDispatcher()
+            )
+            // Warms serverDocCache via a normal (ungated) edit+flush cycle - run directly on the
+            // test's own Unconfined dispatcher, never touching the repository's own (unadvanced)
+            // scope - so the two flushes below both hit the cached-baseline branch directly,
+            // isolating the scenario to the cached-baseline check this item adds (the
+            // fetched-baseline branch is already covered elsewhere).
+            repository.saveSyncSettings(SyncSettings(autoSyncEnabled = true))
+            assertEquals(1, putCount, "the warm-up edit's own PUT")
+
+            // Member A's second edit: a cached baseline is already warm, so its own flush PUTs
+            // straight away - that PUT is held in flight by putGate.
+            val job1 = launch { repository.saveSyncSettings(SyncSettings(autoSyncEnabled = false)) }
+            reachedSecondPut.await()
+            // job1 is now parked on putGate, inside doFlush, holding flushMutex - its own
+            // FlushAttempt snapshot (dirty = [SYNC] only) was already taken before this point.
+
+            // Member A's third edit queues behind job1's flushMutex hold. Its own flush will also
+            // see a cached (non-null) baseline - job1's finishFlush rejects its own commit once it
+            // notices this edit's generation bump raced ahead of it, so serverDocCache is left
+            // exactly as the warm-up edit set it, never reset to null.
+            val job2 = launch { repository.updateTheme("dark") }
+            // Lets job2 run up to the point where it blocks on flushMutex (held by job1) - without
+            // this, job2's launch is merely queued, and its edit wouldn't be recorded (under A)
+            // until after the switch below, which would defeat the scenario this test targets.
+            yield()
+
+            // B signs in before job1's PUT resolves and before job2 ever gets to run doFlush.
+            tokenStore.clear()
+            authRepository.currentUser = User(uid = "member-b")
+            tokenStore.saveToken("member-b-token")
+
+            putGate.complete(Unit) // job1's PUT completes and commits, releasing flushMutex
+            job1.join()
+            job2.join()
+
+            assertEquals(2, putCount, "the warm-up PUT, plus job1's; job2's queued flush must abort instead of PUTting")
+            assertFalse(puts[1].sync.autoSyncEnabled, "job1's own edit - the only PUT after warm-up that should have gone out")
+            assertEquals("system", puts[1].preferences.theme, "job2's theme edit must never reach the server under B's bearer")
+        }
+
+    // --- EMBIT-A20 ROUND 2 ITEM 2: a member switch updates bookkeeping even mid-fetch ---------------
+
+    @Test
+    fun `a member switch mid-fetch still discards that fetch's result`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val memberADoc = AppSettingsWire(preferences = UserPreferencesWire(location = "ERCOT"), updatedAt = 5)
+            val tokenStore = FakeTokenStore(initialToken = "member-a-token")
+            val authRepository = FakeAuthRepository(currentUser = User(uid = "member-a"))
+            val gate = CompletableDeferred<Unit>()
+            val reachedGet = CompletableDeferred<Unit>()
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> {
+                        reachedGet.complete(Unit)
+                        gate.await() // delays member A's baseline GET
+                        respond(encode(memberADoc), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(
+                engine,
+                tokenStore = tokenStore,
+                authRepository = authRepository,
+                dispatcher = Dispatchers.Unconfined
+            )
+
+            // Member A's first read kicks off the gated baseline fetch.
+            val job = launch { repository.getUserPreferences() }
+            reachedGet.await()
+
+            // B signs in directly while A's baseline GET is still in flight - no observed null in
+            // between, so this is reactToPossibleMemberSwitch's own path (not the sign-out one),
+            // the one this item hardens against ever skipping the generation bump / activeMemberKey
+            // update that applyInitialFetchedDoc relies on to discard A's in-flight fetch below.
+            authRepository.currentUser = User(uid = "member-b")
+            tokenStore.saveToken("member-b-token")
+
+            gate.complete(Unit) // A's delayed GET now lands, after the switch
+            job.join()
+
+            assertEquals(
+                "CAISO_NORTH",
+                repository.getUserPreferences().getOrNull()!!.location,
+                "B's cache and visible view must hold B's own defaults, never A's fetched document"
+            )
         }
 }

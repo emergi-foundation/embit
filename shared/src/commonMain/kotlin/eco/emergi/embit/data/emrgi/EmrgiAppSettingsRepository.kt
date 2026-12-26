@@ -130,11 +130,17 @@ class EmrgiAppSettingsRepository(
      * Re-derives [memberKey] from the now-current bearer and clears the previously active
      * member's cache if it turns out to point at a different bucket than [activeMemberKey] - the
      * same comparison [loadIfNeededLocked] performs on every read, run here proactively so an
-     * already-subscribed collector resets without needing a further getter call.
+     * already-subscribed collector resets without needing a further getter call. Unlike an
+     * earlier version of this method, this never short-circuits on `!loaded`: a switch that lands
+     * while a baseline fetch is still in flight (so this repository hasn't finished its first load
+     * for the bucket it is about to leave) must still bump [generation] and move
+     * [activeMemberKey] off that bucket - otherwise [applyInitialFetchedDoc]/[applyFetchedDoc]
+     * would see their own stale `memberAtStart`/`generation` snapshot still matches once that
+     * fetch lands, and apply the departed member's document on top of whoever is active now
+     * (card EMBIT-A20, round 2 item 2).
      */
     private suspend fun reactToPossibleMemberSwitch() {
         mutex.withLock {
-            if (!loaded) return@withLock
             val currentKey = memberKey()
             if (currentKey == activeMemberKey) return@withLock
             if (activeMemberKey != LOCAL_MEMBER_KEY) clearActiveMemberCacheLocked()
@@ -464,15 +470,13 @@ class EmrgiAppSettingsRepository(
         }
         if (attempt.dirty.keys.isEmpty()) return Result.success(Unit)
 
-        val baseline = attempt.cachedServer ?: run {
-            val fetched = fetchFromServer().getOrNull() ?: return Result.success(Unit)
-            // The baseline GET is the only network await before putToServer when there was no
-            // cached baseline yet - re-check here that neither a sign-out/401 nor a sign-in raced
-            // ahead of it, so this PUT can never go out under a different account's bearer than
-            // the one that made the edit (card EMBIT-A5, round 10 item 2).
-            if (!stillCurrent(attempt)) return Result.success(Unit)
-            fetched
-        }
+        val baseline = attempt.cachedServer ?: fetchFromServer().getOrNull() ?: return Result.success(Unit)
+        // Re-checked immediately before every putToServer - not only when a baseline fetch was
+        // needed: a cached baseline still means this flush could have been queued behind another
+        // (e.g. flushMutex) for long enough that the session changed without ever hitting the
+        // network in between, so skipping this check there would PUT under a different member's
+        // bearer than the one that made the edit (card EMBIT-A20, round 2 item 1).
+        if (!stillCurrent(attempt)) return Result.success(Unit)
         val merged = mergeServerWithDirty(baseline, attempt.dirty)
         return when (val result = putToServer(merged.copy(updatedAt = baseline.updatedAt))) {
             is EmrgiResult.Success -> finishFlush(result.data, attempt.generation)
