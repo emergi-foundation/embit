@@ -15,14 +15,17 @@ on:
 
 env:
   ANDROID_HOME: ${{ github.workspace }}/android-sdk
+  # ubuntu-latest runners preset ANDROID_SDK_ROOT to the preinstalled SDK (/usr/local/lib/android/sdk).
+  # AGP's SdkDirectLoadingStrategy aborts the build if ANDROID_HOME and ANDROID_SDK_ROOT disagree, so
+  # pin both to the same workspace path at workflow scope — verify.sh does this for the test job on
+  # its own, but the build job runs gradlew directly and needs it set here too.
+  ANDROID_SDK_ROOT: ${{ github.workspace }}/android-sdk
   ANDROID_CMDLINE_TOOLS_BUILD: "11076708"
 
 jobs:
   test:
     name: Verify (unit tests + JaCoCo + hygiene)
     runs-on: ubuntu-latest
-    # Version-bump commits (QA release tagging) carry no code changes; skip the gate for them.
-    if: "!contains(github.event.head_commit.message, 'chore: bump version')"
     env:
       GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
     steps:
