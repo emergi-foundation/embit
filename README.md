@@ -103,11 +103,11 @@ the historical (pre-emrgi) release process this is evolving from.
 ### CI/CD secrets
 
 Secrets live in the repo's **Settings → Secrets and variables → Actions**, never in a tracked
-file. `.github/workflows/android-ci.yml` (push/PR to `main`) needs none of them to pass: without
-`GOOGLE_SERVICES_JSON` it just skips writing `androidApp/google-services.json`, and the
-`google-services` Gradle plugin is skipped at build time when that file is absent (see "Firebase
-scope" above), so `:androidApp:assembleDevDebug` still succeeds. Setting it there additionally
-exercises the Firebase-enabled build path.
+file. `.github/workflows/android-ci.yml` (push/PR to `main`, including from forks, which get no
+secrets at all) needs none of them to pass: without `GOOGLE_SERVICES_JSON` it just skips writing
+`androidApp/google-services.json`, and the `google-services` Gradle plugin is skipped at build
+time when that file is absent (see "Firebase scope" above), so `:androidApp:assembleDevDebug`
+still succeeds. Setting it there additionally exercises the Firebase-enabled build path.
 
 | Secret | Used by | Purpose |
 |--------|---------|---------|
@@ -117,6 +117,18 @@ exercises the Firebase-enabled build path.
 | `KEYSTORE_BASE64` | `android-production.yml` | Base64-encoded release keystore (`.jks`) |
 | `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` | `android-production.yml` | Release signing credentials |
 | `FIREBASE_APP_ID`, `FIREBASE_SERVICE_CREDENTIALS` | `android-qa.yml`, `android-release.yml` | Firebase App Distribution upload |
+| `SENTRY_DSN_DEV` | `android-ci.yml` | `dev`-flavor Sentry DSN (`BuildConfig.SENTRY_DSN`, read by `SentryCrashReporter`); missing it only warns |
+| `SENTRY_DSN_STAGING` | `android-qa.yml` (warns), `android-staging.yml` (fails) | `staging`-flavor Sentry DSN |
+| `SENTRY_DSN_PRODUCTION` | `android-production.yml`, `android-release.yml` | `production`-flavor Sentry DSN; missing it fails the build — these ship to real members/testers |
+| `SENTRY_AUTH_TOKEN` | `android-production.yml`, `android-release.yml` | Org auth token (`project:releases` scope) the Sentry Gradle plugin (`androidApp/build.gradle.kts`) uses to upload that release's ProGuard mapping file; never written to `BuildConfig` or logged |
+
+Each workflow runs `scripts/check_sentry_dsn.sh <VAR> <warn|fail>` before building: `dev` and QA
+builds only warn (`::warning::`, exit 0) since they may run with no secrets at all (e.g. a fork
+PR), while `staging`, `production`, and `release` builds fail (`::error::`, exit 1) rather than
+ship with crash reporting silently disabled. `SentryCrashReporter` itself is still a no-op for a
+blank DSN and never reports before consent is granted (see `SentryCrashReporterTest`), so a
+missing secret never crashes the app — only the CI build. Setting these up on the publishing
+repo, alongside the Play Console secrets, is tracked as an operator step on card EMBIT-R3.
 
 ## Contributing
 

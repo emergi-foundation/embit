@@ -20,6 +20,7 @@ google-services = "4.4.2"
 firebase-bom = "33.5.1"
 play-services-auth = "21.2.0"
 sentry-android = "8.48.0"
+sentry-gradle-plugin = "6.30.0"
 mockk = "1.13.8"
 turbine = "1.0.0"
 jacoco = "0.8.11"
@@ -118,3 +119,4 @@ jetbrainsCompose = { id = "org.jetbrains.compose", version.ref = "compose-plugin
 sqldelight = { id = "app.cash.sqldelight", version.ref = "sqldelight" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
 googleServices = { id = "com.google.gms.google-services", version.ref = "google-services" }
+sentryGradle = { id = "io.sentry.android.gradle", version.ref = "sentry-gradle-plugin" }

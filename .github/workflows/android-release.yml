@@ -65,7 +65,20 @@ jobs:
       #       -Pandroid.injected.signing.key.alias=$KEY_ALIAS \
       #       -Pandroid.injected.signing.key.password=$KEY_PASSWORD
 
+      # This is still a production-flavor release build, so a missing DSN fails rather than
+      # shipping testers a build with crash reporting silently disabled.
+      - name: Check Sentry DSN
+        env:
+          SENTRY_DSN_PRODUCTION: ${{ secrets.SENTRY_DSN_PRODUCTION }}
+        run: bash scripts/check_sentry_dsn.sh SENTRY_DSN_PRODUCTION fail
+
+      # SENTRY_AUTH_TOKEN is only read by the Sentry Gradle plugin (androidApp/build.gradle.kts)
+      # to upload this release's ProGuard mapping file to Sentry; it never lands in BuildConfig,
+      # the APK, or step logs.
       - name: Build Production Release APK (unsigned)
+        env:
+          SENTRY_DSN_PRODUCTION: ${{ secrets.SENTRY_DSN_PRODUCTION }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: ./gradlew :androidApp:assembleProductionRelease --stacktrace
 
       - name: Upload Production Release APK

@@ -62,12 +62,24 @@ jobs:
         run: ./gradlew shared:testDebug --stacktrace
         continue-on-error: false
 
+      # This build ships to Play, so a missing DSN fails rather than shipping members silently
+      # blind — see android-ci.yml/android-qa.yml for the dev/QA flavors, which only warn.
+      - name: Check Sentry DSN
+        env:
+          SENTRY_DSN_PRODUCTION: ${{ secrets.SENTRY_DSN_PRODUCTION }}
+        run: bash scripts/check_sentry_dsn.sh SENTRY_DSN_PRODUCTION fail
+
+      # SENTRY_AUTH_TOKEN is only read by the Sentry Gradle plugin (androidApp/build.gradle.kts)
+      # to upload this release's ProGuard mapping file to Sentry so crash traces resolve to real
+      # class/method names; it is never written into BuildConfig or any other app output.
       - name: Build Production Release AAB
         env:
           KEYSTORE_FILE: embit-release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SENTRY_DSN_PRODUCTION: ${{ secrets.SENTRY_DSN_PRODUCTION }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: ./gradlew :androidApp:bundleProductionRelease --stacktrace
 
       - name: Upload Production AAB

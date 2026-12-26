@@ -7,6 +7,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.hilt)
     alias(libs.plugins.googleServices) apply false
+    alias(libs.plugins.sentryGradle)
     id("kotlin-kapt")
 }
 
@@ -36,6 +37,21 @@ val devApiBaseUrl = localProperties.getProperty("embit.apiBaseUrl") ?: "https://
 // committed. Empty by default so a loop worktree/local build still compiles with crash
 // reporting disabled (SentryCrashReporter is a no-op for a blank DSN).
 fun sentryDsn(envVar: String) = System.getenv(envVar) ?: ""
+
+// Mapping-file upload for release builds (card: crash reports really arrive from embit builds).
+// SENTRY_AUTH_TOKEN is a CI secret, read only here, and is never written to a buildConfigField
+// (unlike SENTRY_DSN above, the token has no reason to ship inside the app). Auto-upload is off
+// whenever the token is absent, so a loop worktree or a fork PR's build never fails or hangs
+// trying to authenticate with Sentry.
+val sentryAuthToken = System.getenv("SENTRY_AUTH_TOKEN") ?: ""
+sentry {
+    org.set(System.getenv("SENTRY_ORG") ?: "emrgi")
+    projectName.set(System.getenv("SENTRY_PROJECT") ?: "embit")
+    authToken.set(sentryAuthToken)
+    autoUploadProguardMapping.set(sentryAuthToken.isNotBlank())
+    includeProguardMapping.set(true)
+    uploadNativeSymbols.set(false)
+}
 
 android {
     namespace = "eco.emergi.embit.android"

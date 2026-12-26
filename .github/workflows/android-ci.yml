@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+      SENTRY_DSN_DEV: ${{ secrets.SENTRY_DSN_DEV }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -48,6 +49,11 @@ jobs:
       - name: Create google-services.json
         if: ${{ env.GOOGLE_SERVICES_JSON != '' }}
         run: echo "$GOOGLE_SERVICES_JSON" > androidApp/google-services.json
+
+      # dev builds (and fork PRs, which get no secrets at all) only warn — see android-staging.yml
+      # and android-production.yml for the flavors that must refuse to build without a DSN.
+      - name: Check Sentry DSN
+        run: bash scripts/check_sentry_dsn.sh SENTRY_DSN_DEV warn
 
       - name: Run verify.sh
         run: bash verify.sh
@@ -66,6 +72,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+      SENTRY_DSN_DEV: ${{ secrets.SENTRY_DSN_DEV }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -86,6 +93,9 @@ jobs:
       - name: Create google-services.json
         if: ${{ env.GOOGLE_SERVICES_JSON != '' }}
         run: echo "$GOOGLE_SERVICES_JSON" > androidApp/google-services.json
+
+      - name: Check Sentry DSN
+        run: bash scripts/check_sentry_dsn.sh SENTRY_DSN_DEV warn
 
       - name: Build dev debug APK
         run: ./gradlew --no-daemon --console=plain :androidApp:assembleDevDebug --stacktrace

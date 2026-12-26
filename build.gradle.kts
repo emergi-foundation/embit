@@ -9,6 +9,7 @@ plugins {
     alias(libs.plugins.jetbrainsCompose) apply false
     alias(libs.plugins.sqldelight) apply false
     alias(libs.plugins.hilt) apply false
+    alias(libs.plugins.sentryGradle) apply false
 }
 
 // Clean task is provided automatically by Gradle

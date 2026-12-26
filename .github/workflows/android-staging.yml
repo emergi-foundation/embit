@@ -46,7 +46,16 @@ jobs:
         run: ./gradlew shared:testDebug --stacktrace
         continue-on-error: false
 
+      # Staging ships to real testers outside the team, so a missing DSN fails the build —
+      # see android-ci.yml/android-qa.yml for the dev/QA flavors, which only warn.
+      - name: Check Sentry DSN
+        env:
+          SENTRY_DSN_STAGING: ${{ secrets.SENTRY_DSN_STAGING }}
+        run: bash scripts/check_sentry_dsn.sh SENTRY_DSN_STAGING fail
+
       - name: Build Staging Debug APK
+        env:
+          SENTRY_DSN_STAGING: ${{ secrets.SENTRY_DSN_STAGING }}
         run: ./gradlew :androidApp:assembleStagingDebug --stacktrace
 
       - name: Upload Staging APK
