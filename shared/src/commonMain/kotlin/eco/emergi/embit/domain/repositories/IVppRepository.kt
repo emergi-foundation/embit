@@ -2,23 +2,13 @@ package eco.emergi.embit.domain.repositories
 
 import eco.emergi.embit.domain.models.DemandResponseEvent
 import eco.emergi.embit.domain.models.EventPerformance
-import eco.emergi.embit.domain.models.ParticipationSettings
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Repository for Virtual Power Plant / Demand Response operations
+ * Repository for Virtual Power Plant / Demand Response operations. Participation settings moved
+ * to [IParticipationSettingsRepository] (`/api/v1/me/app-settings`, card EMBIT-A5).
  */
 interface IVppRepository {
-    /**
-     * Get user's participation settings
-     */
-    suspend fun getParticipationSettings(): ParticipationSettings
-
-    /**
-     * Update participation settings
-     */
-    suspend fun updateParticipationSettings(settings: ParticipationSettings)
-
     /**
      * Observe active demand response events
      */

@@ -4,6 +4,7 @@ import android.content.Context
 import eco.emergi.embit.domain.models.DeviceInfo
 import eco.emergi.embit.domain.models.SyncResult
 import eco.emergi.embit.domain.models.User
+import eco.emergi.embit.domain.repositories.IAppSettingsRepository
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IBatteryRepository
 import eco.emergi.embit.domain.repositories.ISyncRepository
@@ -30,13 +31,17 @@ class SyncBatteryDataUseCaseTest {
     private val mockDeviceIdentity = mockk<DeviceIdentity> {
         every { getOrCreateDeviceId() } returns "stable-device-id-123"
     }
+    private val mockAppSettingsRepository = mockk<IAppSettingsRepository> {
+        coEvery { retryPendingWrites() } returns Result.success(Unit)
+    }
 
     private fun buildUseCase() = SyncBatteryDataUseCase(
         syncRepository = mockSyncRepository,
         batteryRepository = mockBatteryRepository,
         authRepository = mockAuthRepository,
         context = mockContext,
-        deviceIdentity = mockDeviceIdentity
+        deviceIdentity = mockDeviceIdentity,
+        appSettingsRepository = mockAppSettingsRepository
     )
 
     @Test
@@ -119,5 +124,18 @@ class SyncBatteryDataUseCaseTest {
 
         // Then: The device id is exactly what DeviceIdentity persists, not a Build-derived fallback
         assertEquals("stable-device-id-123", deviceInfoSlot.captured.deviceId)
+    }
+
+    @Test
+    fun `invoke retries pending app-settings writes at the start of every sync run`() = runTest {
+        // Given: An offline settings edit left a write pending (simulated by the mock repository).
+        val useCase = buildUseCase()
+        coEvery { mockSyncRepository.isReadyToSync() } returns false
+
+        // When: Invoking a sync run (without the caller ever calling retryPendingWrites() itself)
+        useCase()
+
+        // Then: The pending write was flushed as part of this sync run.
+        io.mockk.coVerify(exactly = 1) { mockAppSettingsRepository.retryPendingWrites() }
     }
 }

@@ -1,6 +1,7 @@
 package eco.emergi.embit.presentation
 
 import eco.emergi.embit.domain.models.*
+import eco.emergi.embit.domain.repositories.IParticipationSettingsRepository
 import eco.emergi.embit.domain.repositories.IVppRepository
 import eco.emergi.embit.domain.repositories.VppStats
 import eco.emergi.embit.domain.usecases.vpp.ParticipateInDREventUseCase
@@ -16,6 +17,7 @@ import kotlinx.coroutines.launch
  */
 class VppViewModel(
     private val repository: IVppRepository,
+    private val participationSettingsRepository: IParticipationSettingsRepository,
     private val participateUseCase: ParticipateInDREventUseCase,
     private val vppExecutor: VppControlExecutor,
     private val viewModelScope: CoroutineScope
@@ -32,6 +34,7 @@ class VppViewModel(
     private val _pastEvents = MutableStateFlow<List<DemandResponseEvent>>(emptyList())
     val pastEvents: StateFlow<List<DemandResponseEvent>> = _pastEvents.asStateFlow()
 
+    private var settingsJob: Job? = null
     private var activeEventsJob: Job? = null
     private var powerMonitoringJob: Job? = null
     private var currentEventJob: Job? = null
@@ -59,17 +62,20 @@ class VppViewModel(
     )
 
     /**
-     * Load user participation settings
+     * Observe user participation settings - a collector sees the cached/default value
+     * immediately, then the real fetched document once it lands, with no [refresh] needed.
      */
     private fun loadSettings() {
-        viewModelScope.launch {
+        settingsJob?.cancel()
+        settingsJob = viewModelScope.launch {
             try {
-                val settings = repository.getParticipationSettings()
-                _uiState.update { it.copy(
-                    isEnabled = settings.enabled,
-                    settings = settings,
-                    isLoading = false
-                )}
+                participationSettingsRepository.observeParticipationSettings().collect { settings ->
+                    _uiState.update { it.copy(
+                        isEnabled = settings.enabled,
+                        settings = settings,
+                        isLoading = false
+                    )}
+                }
             } catch (e: Exception) {
                 _uiState.update { it.copy(
                     error = "Failed to load settings: ${e.message}",
@@ -148,7 +154,7 @@ class VppViewModel(
         viewModelScope.launch {
             try {
                 val updated = _uiState.value.settings.copy(enabled = true)
-                repository.updateParticipationSettings(updated)
+                participationSettingsRepository.updateParticipationSettings(updated)
                 _uiState.update { it.copy(
                     isEnabled = true,
                     settings = updated,
@@ -174,7 +180,7 @@ class VppViewModel(
         viewModelScope.launch {
             try {
                 val updated = _uiState.value.settings.copy(enabled = false)
-                repository.updateParticipationSettings(updated)
+                participationSettingsRepository.updateParticipationSettings(updated)
                 _uiState.update { it.copy(
                     isEnabled = false,
                     settings = updated,
@@ -197,7 +203,7 @@ class VppViewModel(
     fun updateSettings(settings: ParticipationSettings) {
         viewModelScope.launch {
             try {
-                repository.updateParticipationSettings(settings)
+                participationSettingsRepository.updateParticipationSettings(settings)
                 _uiState.update { it.copy(
                     settings = settings,
                     isEnabled = settings.enabled,
@@ -327,6 +333,7 @@ class VppViewModel(
      * Clean up resources
      */
     fun onCleared() {
+        settingsJob?.cancel()
         activeEventsJob?.cancel()
         powerMonitoringJob?.cancel()
         currentEventJob?.cancel()

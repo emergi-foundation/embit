@@ -5,6 +5,7 @@ import android.os.Build
 import eco.emergi.embit.domain.models.DeviceInfo
 import eco.emergi.embit.domain.models.SyncResult
 import eco.emergi.embit.domain.models.SyncableBatteryReading
+import eco.emergi.embit.domain.repositories.IAppSettingsRepository
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IBatteryRepository
 import eco.emergi.embit.domain.repositories.ISyncRepository
@@ -19,7 +20,8 @@ class SyncBatteryDataUseCase(
     private val batteryRepository: IBatteryRepository,
     private val authRepository: IAuthRepository,
     private val context: Context,
-    private val deviceIdentity: DeviceIdentity
+    private val deviceIdentity: DeviceIdentity,
+    private val appSettingsRepository: IAppSettingsRepository
 ) {
     /**
      * Sync unsynced battery readings to the cloud
@@ -28,6 +30,10 @@ class SyncBatteryDataUseCase(
      * @return SyncResult indicating success or failure
      */
     suspend operator fun invoke(maxBatchSize: Int = 100): SyncResult {
+        // Retry any settings write that couldn't reach the server when it was made (offline or
+        // local-only mode), at the start of every sync run.
+        appSettingsRepository.retryPendingWrites()
+
         // Check if user is authenticated
         if (!syncRepository.isReadyToSync()) {
             return SyncResult.Failure("User not authenticated")

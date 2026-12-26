@@ -4,6 +4,7 @@ import eco.emergi.embit.domain.models.DemandResponseEvent
 import eco.emergi.embit.domain.models.EventPerformance
 import eco.emergi.embit.domain.models.EventPriority
 import eco.emergi.embit.domain.models.ParticipationSettings
+import eco.emergi.embit.test.fakes.FakeParticipationSettingsRepository
 import eco.emergi.embit.test.fakes.FakeVppControlExecutor
 import eco.emergi.embit.test.fakes.FakeVppRepository
 import kotlinx.coroutines.test.runTest
@@ -18,7 +19,8 @@ class ParticipateInDREventUseCaseTest {
     private val callLog = mutableListOf<String>()
     private val fakeVppExecutor = FakeVppControlExecutor(callLog)
     private val fakeRepository = FakeVppRepository(callLog)
-    private val useCase = ParticipateInDREventUseCase(fakeVppExecutor, fakeRepository)
+    private val fakeParticipationSettingsRepository = FakeParticipationSettingsRepository(callLog)
+    private val useCase = ParticipateInDREventUseCase(fakeVppExecutor, fakeRepository, fakeParticipationSettingsRepository)
 
     // Test data
     private val testSettings = ParticipationSettings(
@@ -59,7 +61,7 @@ class ParticipateInDREventUseCaseTest {
     @Test
     fun shouldSuccessfullyParticipateInDREventAndReturnPerformance() = runTest {
         // Given
-        fakeRepository.participationSettings = testSettings
+        fakeParticipationSettingsRepository.participationSettings = testSettings
         fakeVppExecutor.executeDemandResponseResult = testPerformance
 
         // When
@@ -80,7 +82,7 @@ class ParticipateInDREventUseCaseTest {
     fun shouldHandleExceptionDuringDREventExecution() = runTest {
         // Given
         val exception = Exception("Execution failed")
-        fakeRepository.participationSettings = testSettings
+        fakeParticipationSettingsRepository.participationSettings = testSettings
         fakeVppExecutor.executeDemandResponseError = exception
 
         // When
@@ -91,7 +93,7 @@ class ParticipateInDREventUseCaseTest {
         assertEquals(exception, result.exceptionOrNull())
 
         // Verify executor was called but save was not
-        assertEquals(1, fakeRepository.getParticipationSettingsCallCount)
+        assertEquals(1, fakeParticipationSettingsRepository.getParticipationSettingsCallCount)
         assertEquals(1, fakeVppExecutor.executeDemandResponseCalls.size)
         assertEquals(0, fakeRepository.saveEventPerformanceCalls.size)
         assertEquals(0, fakeVppExecutor.restoreNormalOperationCallCount)
@@ -101,7 +103,7 @@ class ParticipateInDREventUseCaseTest {
     fun shouldHandleExceptionDuringSavePerformance() = runTest {
         // Given
         val exception = Exception("Save failed")
-        fakeRepository.participationSettings = testSettings
+        fakeParticipationSettingsRepository.participationSettings = testSettings
         fakeVppExecutor.executeDemandResponseResult = testPerformance
         fakeRepository.saveEventPerformanceError = exception
 
@@ -113,7 +115,7 @@ class ParticipateInDREventUseCaseTest {
         assertEquals(exception, result.exceptionOrNull())
 
         // Verify restore was not called
-        assertEquals(1, fakeRepository.getParticipationSettingsCallCount)
+        assertEquals(1, fakeParticipationSettingsRepository.getParticipationSettingsCallCount)
         assertEquals(1, fakeVppExecutor.executeDemandResponseCalls.size)
         assertEquals(1, fakeRepository.saveEventPerformanceCalls.size)
         assertEquals(0, fakeVppExecutor.restoreNormalOperationCallCount)
@@ -127,7 +129,7 @@ class ParticipateInDREventUseCaseTest {
             endTime = currentTime - 60_000      // 1 minute ago
         )
 
-        fakeRepository.participationSettings = testSettings
+        fakeParticipationSettingsRepository.participationSettings = testSettings
         fakeVppExecutor.executeDemandResponseResult = testPerformance
 
         // When
@@ -144,7 +146,7 @@ class ParticipateInDREventUseCaseTest {
     fun shouldHandleExceptionDuringRestoreOperation() = runTest {
         // Given
         val exception = Exception("Restore failed")
-        fakeRepository.participationSettings = testSettings
+        fakeParticipationSettingsRepository.participationSettings = testSettings
         fakeVppExecutor.executeDemandResponseResult = testPerformance
         fakeVppExecutor.restoreNormalOperationError = exception
 
@@ -160,7 +162,7 @@ class ParticipateInDREventUseCaseTest {
     fun shouldReturnIncompletePerformanceIfExecutorReturnsIncompleteEvent() = runTest {
         // Given
         val incompletePerformance = testPerformance.copy(completed = false)
-        fakeRepository.participationSettings = testSettings
+        fakeParticipationSettingsRepository.participationSettings = testSettings
         fakeVppExecutor.executeDemandResponseResult = incompletePerformance
 
         // When
@@ -176,7 +178,7 @@ class ParticipateInDREventUseCaseTest {
     fun shouldHandleLowPriorityEventWithAppropriateSettings() = runTest {
         // Given
         val lowPriorityEvent = testEvent.copy(priority = EventPriority.LOW)
-        fakeRepository.participationSettings = testSettings
+        fakeParticipationSettingsRepository.participationSettings = testSettings
         fakeVppExecutor.executeDemandResponseResult = testPerformance
 
         // When
@@ -192,7 +194,7 @@ class ParticipateInDREventUseCaseTest {
     fun shouldHandleCriticalPriorityEvent() = runTest {
         // Given
         val criticalEvent = testEvent.copy(priority = EventPriority.CRITICAL)
-        fakeRepository.participationSettings = testSettings
+        fakeParticipationSettingsRepository.participationSettings = testSettings
         fakeVppExecutor.executeDemandResponseResult = testPerformance.copy(reductionWatts = 75.0)
 
         // When

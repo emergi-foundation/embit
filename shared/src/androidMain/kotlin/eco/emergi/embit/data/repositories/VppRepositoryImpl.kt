@@ -23,56 +23,6 @@ class VppRepositoryImpl(
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    override suspend fun getParticipationSettings(): ParticipationSettings {
-        return try {
-            val doc = firestore.collection("users")
-                .document(userId)
-                .collection("vpp_settings")
-                .document("participation")
-                .get()
-                .await()
-
-            if (doc.exists()) {
-                val data = doc.data ?: return ParticipationSettings()
-                ParticipationSettings(
-                    enabled = data["enabled"] as? Boolean ?: false,
-                    minimumPriority = EventPriority.valueOf(
-                        data["minimumPriority"] as? String ?: "MEDIUM"
-                    ),
-                    allowBatterySaver = data["allowBatterySaver"] as? Boolean ?: true,
-                    allowBackgroundSync = data["allowBackgroundSync"] as? Boolean ?: true,
-                    allowNetworkControl = data["allowNetworkControl"] as? Boolean ?: true,
-                    maxDurationMinutes = (data["maxDurationMinutes"] as? Long)?.toInt() ?: 120
-                )
-            } else {
-                // Return defaults
-                ParticipationSettings()
-            }
-        } catch (e: Exception) {
-            // Return defaults on error
-            ParticipationSettings()
-        }
-    }
-
-    override suspend fun updateParticipationSettings(settings: ParticipationSettings) {
-        val data = hashMapOf(
-            "enabled" to settings.enabled,
-            "minimumPriority" to settings.minimumPriority.name,
-            "allowBatterySaver" to settings.allowBatterySaver,
-            "allowBackgroundSync" to settings.allowBackgroundSync,
-            "allowNetworkControl" to settings.allowNetworkControl,
-            "maxDurationMinutes" to settings.maxDurationMinutes,
-            "lastUpdated" to System.currentTimeMillis()
-        )
-
-        firestore.collection("users")
-            .document(userId)
-            .collection("vpp_settings")
-            .document("participation")
-            .set(data)
-            .await()
-    }
-
     override fun observeActiveEvents(): Flow<List<DemandResponseEvent>> = callbackFlow {
         val listener: ListenerRegistration = firestore
             .collection("demand_response_events")

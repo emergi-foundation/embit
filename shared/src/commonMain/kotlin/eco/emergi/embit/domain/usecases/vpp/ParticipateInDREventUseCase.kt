@@ -2,6 +2,7 @@ package eco.emergi.embit.domain.usecases.vpp
 
 import eco.emergi.embit.domain.models.DemandResponseEvent
 import eco.emergi.embit.domain.models.EventPerformance
+import eco.emergi.embit.domain.repositories.IParticipationSettingsRepository
 import eco.emergi.embit.domain.repositories.IVppRepository
 import eco.emergi.embit.domain.vpp.VppControlExecutor
 import kotlinx.coroutines.delay
@@ -12,12 +13,13 @@ import kotlinx.datetime.Clock
  */
 class ParticipateInDREventUseCase(
     private val vppExecutor: VppControlExecutor,
-    private val repository: IVppRepository
+    private val repository: IVppRepository,
+    private val participationSettingsRepository: IParticipationSettingsRepository
 ) {
     suspend operator fun invoke(event: DemandResponseEvent): Result<EventPerformance> {
         return try {
             // Get user settings
-            val settings = repository.getParticipationSettings()
+            val settings = participationSettingsRepository.getParticipationSettings()
 
             // Execute the DR event
             val performance = vppExecutor.executeDemandResponse(event, settings)

@@ -1,6 +1,6 @@
 package eco.emergi.embit.data.emrgi
 
-import eco.emergi.embit.domain.repositories.IAnalyticsRepository
+import eco.emergi.embit.domain.repositories.IAnalyticsConsentRepository
 import eco.emergi.embit.platform.TokenStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -40,7 +40,7 @@ private data class EventsAck(val accepted: Int? = null)
  */
 class EmrgiAnalytics(
     private val apiClient: EmrgiApiClient,
-    private val analyticsRepository: IAnalyticsRepository,
+    private val analyticsRepository: IAnalyticsConsentRepository,
     private val tokenStore: TokenStore,
     private val clock: Clock = Clock.System
 ) {

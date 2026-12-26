@@ -3,6 +3,7 @@ package eco.emergi.embit.android.services
 import android.content.Context
 import eco.emergi.embit.domain.models.SyncInterval
 import eco.emergi.embit.domain.models.SyncSettings
+import eco.emergi.embit.domain.repositories.IAppSettingsRepository
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
@@ -10,6 +11,7 @@ import eco.emergi.embit.platform.TokenStore
 import io.mockk.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -45,6 +47,7 @@ class AppStateManagerTest {
     private lateinit var tokenStore: TokenStore
     private lateinit var bidirectionalSyncUseCase: BidirectionalSyncUseCase
     private lateinit var getSyncSettingsUseCase: GetSyncSettingsUseCase
+    private lateinit var appSettingsRepository: IAppSettingsRepository
     private lateinit var appStateManager: AppStateManager
     private val scheduledDataSyncContexts = mutableListOf<Context>()
     private val scheduledDataSyncSettings = mutableListOf<SyncSettings>()
@@ -58,15 +61,21 @@ class AppStateManagerTest {
         }
         bidirectionalSyncUseCase = mockk()
         getSyncSettingsUseCase = mockk()
+        appSettingsRepository = mockk()
         scheduledDataSyncContexts.clear()
         scheduledDataSyncSettings.clear()
         coEvery { getSyncSettingsUseCase() } returns Result.success(SyncSettings())
+        // Mirrors the one-shot stub above by default, so a test that doesn't care about the
+        // observe()-driven reschedule (round 10 item 3) never sees an extra scheduleDataSync call.
+        every { getSyncSettingsUseCase.observe() } returns flowOf(SyncSettings())
+        coEvery { appSettingsRepository.retryPendingWrites() } returns Result.success(Unit)
 
         appStateManager = AppStateManager(
             context = context,
             tokenStore = tokenStore,
             bidirectionalSyncUseCase = bidirectionalSyncUseCase,
             getSyncSettingsUseCase = getSyncSettingsUseCase,
+            appSettingsRepository = appSettingsRepository,
             dispatcher = testDispatcher,
             scheduleDataSync = { ctx, settings ->
                 scheduledDataSyncContexts.add(ctx)
@@ -209,6 +218,36 @@ class AppStateManagerTest {
         }
     }
 
+    // ------------------------------------------------------------ Pending settings writes (A5)
+
+    @Test
+    fun `test retryPendingWrites runs on emrgi sign-in before the first automatic sync`() =
+        runTest(testDispatcher) {
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+            appStateManager.initialize()
+            tokenFlow.value = "emrgi-bearer-token"
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            coVerifyOrder {
+                appSettingsRepository.retryPendingWrites()
+                bidirectionalSyncUseCase(any(), any(), any(), any())
+            }
+        }
+
+    @Test
+    fun `test retryPendingWrites is not repeated when the bearer is refreshed`() = runTest(testDispatcher) {
+        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+        appStateManager.initialize()
+        tokenFlow.value = "emrgi-bearer-token"
+        testDispatcher.scheduler.advanceUntilIdle()
+        tokenFlow.value = "refreshed-emrgi-bearer-token"
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { appSettingsRepository.retryPendingWrites() }
+    }
+
     // ------------------------------------------------------------ DataSyncWorker scheduling (A4)
 
     @Test
@@ -233,6 +272,7 @@ class AppStateManagerTest {
                 syncInterval = SyncInterval.DAILY
             )
             coEvery { getSyncSettingsUseCase() } returns Result.success(memberSettings)
+            every { getSyncSettingsUseCase.observe() } returns flowOf(memberSettings)
             coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
 
             appStateManager.initialize()
@@ -240,6 +280,40 @@ class AppStateManagerTest {
             testDispatcher.scheduler.advanceUntilIdle()
 
             assertEquals(listOf(memberSettings), scheduledDataSyncSettings)
+        }
+
+    // ---------------------------------------------- Reschedule on a later fetch (A5, round 10 item 3)
+
+    @Test
+    fun `test DataSyncWorker is rescheduled when the fetched sync settings differ from the initial default`() =
+        runTest(testDispatcher) {
+            // The one-shot getter (an empty cache) returns defaults immediately; the real
+            // document - fetched in the background - lands afterward via observe() and differs.
+            val fetchedSettings = SyncSettings(autoSyncEnabled = false, syncInterval = SyncInterval.HOURLY)
+            every { getSyncSettingsUseCase.observe() } returns flowOf(SyncSettings(), fetchedSettings)
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+            appStateManager.initialize()
+            tokenFlow.value = "emrgi-bearer-token"
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(
+                listOf(SyncSettings(), fetchedSettings),
+                scheduledDataSyncSettings,
+                "scheduled once with the initial default, again once the fetched settings differ"
+            )
+        }
+
+    @Test
+    fun `test DataSyncWorker is not rescheduled when the observed settings never change`() =
+        runTest(testDispatcher) {
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+            appStateManager.initialize()
+            tokenFlow.value = "emrgi-bearer-token"
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(listOf(SyncSettings()), scheduledDataSyncSettings)
         }
 
     @Test

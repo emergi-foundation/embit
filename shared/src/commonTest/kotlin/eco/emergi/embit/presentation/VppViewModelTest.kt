@@ -1,10 +1,12 @@
 package eco.emergi.embit.presentation
 
 import eco.emergi.embit.domain.models.*
+import eco.emergi.embit.domain.repositories.IParticipationSettingsRepository
 import eco.emergi.embit.domain.repositories.IVppRepository
 import eco.emergi.embit.domain.repositories.VppStats
 import eco.emergi.embit.domain.usecases.vpp.ParticipateInDREventUseCase
 import eco.emergi.embit.domain.vpp.VppControlExecutor
+import eco.emergi.embit.test.fakes.FakeParticipationSettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -28,6 +30,7 @@ class VppViewModelTest {
     private val testDispatcher = StandardTestDispatcher()
     private lateinit var viewModelScope: CoroutineScope
     private lateinit var fakeRepository: FakeVppRepository
+    private lateinit var fakeParticipationSettingsRepository: FakeParticipationSettingsRepository
     private lateinit var fakeVppExecutor: FakeVppControlExecutor
     private lateinit var participateUseCase: ParticipateInDREventUseCase
 
@@ -36,8 +39,9 @@ class VppViewModelTest {
         Dispatchers.setMain(testDispatcher)
         viewModelScope = CoroutineScope(testDispatcher)
         fakeRepository = FakeVppRepository()
+        fakeParticipationSettingsRepository = FakeParticipationSettingsRepository()
         fakeVppExecutor = FakeVppControlExecutor()
-        participateUseCase = ParticipateInDREventUseCase(fakeVppExecutor, fakeRepository)
+        participateUseCase = ParticipateInDREventUseCase(fakeVppExecutor, fakeRepository, fakeParticipationSettingsRepository)
     }
 
     @AfterTest
@@ -65,7 +69,7 @@ class VppViewModelTest {
             minimumPriority = EventPriority.LOW,
             allowBatterySaver = true
         )
-        fakeRepository.setSettings(settings)
+        fakeParticipationSettingsRepository.participationSettings = settings
 
         // When: ViewModel is created
         val viewModel = createViewModel()
@@ -123,7 +127,7 @@ class VppViewModelTest {
     fun disableparticipationUpdatesSettingsAndState() = runTest {
         // Given: VPP is enabled
         val enabledSettings = ParticipationSettings(enabled = true)
-        fakeRepository.setSettings(enabledSettings)
+        fakeParticipationSettingsRepository.participationSettings = enabledSettings
 
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
@@ -187,7 +191,7 @@ class VppViewModelTest {
     fun autoParticipatesWhenEventBecomesActiveAndVPPIsEnabled() = runTest {
         // Given: VPP is enabled
         val enabledSettings = ParticipationSettings(enabled = true)
-        fakeRepository.setSettings(enabledSettings)
+        fakeParticipationSettingsRepository.participationSettings = enabledSettings
 
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
@@ -206,7 +210,7 @@ class VppViewModelTest {
     fun doesNotAutoParticipateWhenVPPIsDisabled() = runTest {
         // Given: VPP is disabled
         val disabledSettings = ParticipationSettings(enabled = false)
-        fakeRepository.setSettings(disabledSettings)
+        fakeParticipationSettingsRepository.participationSettings = disabledSettings
 
         val viewModel = createViewModel()
         testDispatcher.scheduler.advanceUntilIdle()
@@ -271,7 +275,7 @@ class VppViewModelTest {
         testDispatcher.scheduler.advanceUntilIdle()
 
         // Given: Error state (simulate by failing settings load)
-        fakeRepository.setShouldFailSettings(true)
+        fakeParticipationSettingsRepository.shouldFail = true
         viewModel.enableParticipation()
         testDispatcher.scheduler.advanceUntilIdle()
         assertNotNull(viewModel.uiState.value.error)
@@ -287,7 +291,7 @@ class VppViewModelTest {
     fun powerMonitoringStartsDuringEventParticipation() = runTest {
         // Given: VPP enabled
         val enabledSettings = ParticipationSettings(enabled = true)
-        fakeRepository.setSettings(enabledSettings)
+        fakeParticipationSettingsRepository.participationSettings = enabledSettings
 
         // And: Power measurement available
         val measurement = PowerMeasurement(
@@ -333,9 +337,23 @@ class VppViewModelTest {
     }
 
     @Test
+    fun observesParticipationSettingsFlowWithoutRequiringRefresh() = runTest {
+        // Card EMBIT-A5, round 10 item 3: a delayed fetch that resolves after the initial
+        // (empty-cache) defaults must still reach uiState via the live flow, with no refresh().
+        val viewModel = createViewModel()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isEnabled, "starts from the defaults emission")
+
+        fakeParticipationSettingsRepository.emitParticipationSettings(ParticipationSettings(enabled = true))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.isEnabled, "the later emission must reach uiState without a refresh() call")
+    }
+
+    @Test
     fun handlesErrorWhenLoadingSettingsFails() = runTest {
         // Given: Settings will fail to load
-        fakeRepository.setShouldFailSettings(true)
+        fakeParticipationSettingsRepository.shouldFail = true
 
         // When: ViewModel is created
         val viewModel = createViewModel()
@@ -351,6 +369,7 @@ class VppViewModelTest {
     private fun createViewModel(): VppViewModel {
         return VppViewModel(
             repository = fakeRepository,
+            participationSettingsRepository = fakeParticipationSettingsRepository,
             participateUseCase = participateUseCase,
             vppExecutor = fakeVppExecutor,
             viewModelScope = viewModelScope
@@ -397,20 +416,10 @@ class VppViewModelTest {
 
     // Fake implementations
     private class FakeVppRepository : IVppRepository {
-        private var settings = ParticipationSettings()
         private val activeEventsFlow = MutableStateFlow<List<DemandResponseEvent>>(emptyList())
         private val pastEventsList = mutableListOf<DemandResponseEvent>()
         private val performanceList = mutableListOf<EventPerformance>()
         private var stats: VppStats? = null
-        private var shouldFailSettings = false
-
-        fun setSettings(newSettings: ParticipationSettings) {
-            settings = newSettings
-        }
-
-        fun setShouldFailSettings(shouldFail: Boolean) {
-            shouldFailSettings = shouldFail
-        }
 
         fun setStats(newStats: VppStats) {
             stats = newStats
@@ -426,16 +435,6 @@ class VppViewModelTest {
 
         fun addPerformance(performance: EventPerformance) {
             performanceList.add(performance)
-        }
-
-        override suspend fun getParticipationSettings(): ParticipationSettings {
-            if (shouldFailSettings) throw Exception("Failed to load settings")
-            return settings
-        }
-
-        override suspend fun updateParticipationSettings(settings: ParticipationSettings) {
-            if (shouldFailSettings) throw Exception("Failed to update settings")
-            this.settings = settings
         }
 
         override fun observeActiveEvents(): Flow<List<DemandResponseEvent>> = activeEventsFlow

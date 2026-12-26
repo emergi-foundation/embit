@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import eco.emergi.embit.android.R
 import eco.emergi.embit.data.emrgi.EmrgiFeatureFlags
 import eco.emergi.embit.domain.models.*
+import eco.emergi.embit.domain.repositories.IParticipationSettingsRepository
 import eco.emergi.embit.domain.repositories.IVppRepository
 import eco.emergi.embit.domain.repositories.VppStats
 import eco.emergi.embit.domain.usecases.vpp.ParticipateInDREventUseCase
@@ -54,6 +55,7 @@ fun VppScreen() {
 
     // Get dependencies from Koin
     val repository: IVppRepository = koinInject()
+    val participationSettingsRepository: IParticipationSettingsRepository = koinInject()
     val participateUseCase: ParticipateInDREventUseCase = koinInject()
     val vppExecutor: VppControlExecutor = koinInject()
 
@@ -61,6 +63,7 @@ fun VppScreen() {
     val viewModel = remember(scope) {
         VppViewModel(
             repository = repository,
+            participationSettingsRepository = participationSettingsRepository,
             participateUseCase = participateUseCase,
             vppExecutor = vppExecutor,
             viewModelScope = scope
