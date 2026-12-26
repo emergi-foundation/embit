@@ -11,7 +11,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -103,4 +105,24 @@ class ObserveCrashReportingConsentUseCaseTest {
             analyticsRepository.setConsent(AnalyticsConsent.fullConsent())
             assertEquals(true, useCase().first(), "consent is still observed after the earlier error")
         }
+
+    @Test
+    fun `a continuous collector retries with backoff, no auth change`() = runTest(UnconfinedTestDispatcher()) {
+        val authRepository = FakeAuthRepository(initialState = AuthState.SignedIn)
+        val analyticsRepository = FakeAnalyticsRepository(initialConsent = AnalyticsConsent.fullConsent())
+        analyticsRepository.failNextGetAnalyticsConsentWith(RuntimeException("listener error"))
+        val useCase = ObserveCrashReportingConsentUseCase(ObserveAuthStateUseCase(authRepository), analyticsRepository)
+        val results = mutableListOf<Boolean>()
+
+        val job = launch { useCase().collect { results.add(it) } }
+        advanceUntilIdle()
+        job.cancel()
+
+        assertEquals(
+            listOf(false, true),
+            results,
+            "the error must be denied immediately, then the retry re-subscribes and observes the grant " +
+                "already on the consent source - with no auth state change in between"
+        )
+    }
 }

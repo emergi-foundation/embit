@@ -2,6 +2,7 @@ package eco.emergi.embit.data.emrgi
 
 import eco.emergi.embit.domain.models.AnalyticsConsent
 import eco.emergi.embit.domain.repositories.FakeAnalyticsRepository
+import eco.emergi.embit.domain.repositories.IAnalyticsRepository
 import eco.emergi.embit.platform.ApiConfig
 import eco.emergi.embit.platform.DefaultSignedOutSignal
 import eco.emergi.embit.platform.FakeTokenStore
@@ -13,6 +14,8 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -193,6 +196,45 @@ class EmrgiAnalyticsTest {
             analytics.flush() // must return normally, not throw
 
             assertTrue(batchSizes.isEmpty(), "expected the batch to be dropped, not sent")
+        }
+
+    @Test
+    fun `flush sends nothing when the bearer is cleared while the consent lookup is suspended`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val tokenStore = FakeTokenStore(initialToken = "abc123")
+            val batchSizes = mutableListOf<Int>()
+            val engine = MockEngine { request ->
+                val bodyText = (request.body as TextContent).text
+                batchSizes.add(Regex("\"name\"").findAll(bodyText).count())
+                respond(content = """{"accepted":1}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+            }
+            val apiClient = EmrgiApiClient(engine, ApiConfig("https://example.test"), tokenStore, DefaultSignedOutSignal())
+            // Simulates a sign-out racing the (suspending) consent lookup: by the time it
+            // resolves, the bearer that passed the pre-lookup check has been cleared.
+            val repo = object : IAnalyticsRepository {
+                override fun getAnalyticsConsent(): Flow<AnalyticsConsent> = flow {
+                    tokenStore.clear()
+                    emit(AnalyticsConsent.fullConsent())
+                }
+
+                override suspend fun updateAnalyticsConsent(consent: AnalyticsConsent): Result<Unit> =
+                    Result.success(Unit)
+
+                override suspend fun saveDailyHealthMetrics(date: String, metrics: Map<String, Any>): Result<Unit> =
+                    Result.success(Unit)
+
+                override suspend fun saveDeviceProfile(deviceId: String, profile: Map<String, Any>): Result<Unit> =
+                    Result.success(Unit)
+
+                override suspend fun contributeToGlobalStats(date: String, stats: Map<String, Any>): Result<Unit> =
+                    Result.success(Unit)
+            }
+            val analytics = EmrgiAnalytics(apiClient, repo, tokenStore)
+
+            analytics.track("embit_app_open")
+            analytics.flush()
+
+            assertTrue(batchSizes.isEmpty(), "expected zero requests once the bearer was cleared mid-lookup")
         }
 
     @Test

@@ -1,14 +1,16 @@
 package eco.emergi.embit.domain.usecases.analytics
 
-import eco.emergi.embit.domain.models.AnalyticsConsent
 import eco.emergi.embit.domain.repositories.IAnalyticsRepository
 import eco.emergi.embit.domain.usecases.auth.ObserveAuthStateUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Whether crash reporting consent is currently granted. Re-subscribes to
@@ -23,9 +25,10 @@ import kotlinx.coroutines.flow.map
  * grant.
  *
  * A listener error from the consent source (e.g. a Firestore snapshot listener) is caught here
- * rather than left to cancel this flow's collector: it is logged and mapped to denied, and
- * observation resumes on the next auth state change instead of a single transient error
- * silently ending crash-reporting consent for the rest of the app's lifetime.
+ * rather than left to cancel this flow's collector: it is logged, mapped to denied, and the
+ * subscription itself is retried with backoff ([retryWhen], not catch-and-complete) so a single
+ * continuous collector keeps observing consent after a transient error even when the auth state
+ * never changes, instead of relying on the next auth state change to resubscribe.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ObserveCrashReportingConsentUseCase(
@@ -37,10 +40,19 @@ class ObserveCrashReportingConsentUseCase(
             .distinctUntilChanged()
             .flatMapLatest {
                 analyticsRepository.getAnalyticsConsent()
+                    .map { it.crashlyticsEnabled }
                     .catch { error ->
                         println("ObserveCrashReportingConsentUseCase: consent source failed, treating as denied: ${error.message}")
-                        emit(AnalyticsConsent.default())
+                        emit(false)
+                        throw error
+                    }
+                    .retryWhen { _, attempt ->
+                        delay((RETRY_BASE_DELAY_MS * (attempt + 1)).milliseconds)
+                        true
                     }
             }
-            .map { it.crashlyticsEnabled }
+
+    private companion object {
+        const val RETRY_BASE_DELAY_MS = 500L
+    }
 }

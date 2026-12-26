@@ -32,10 +32,11 @@ private data class EventsAck(val accepted: Int? = null)
  * time, so an event queued while allowed is dropped - not sent - if consent is revoked or the
  * bearer is cleared before the next flush. Call [flush] on app background, sign-out and a
  * periodic tick so partial (sub-[MAX_BATCH_SIZE]) batches still make it out. Consent and the
- * bearer are re-checked before every batch (not just once for the whole flush), and a batch
- * that comes back [EmrgiApiError.Unauthorized] stops the flush instead of sending the
- * remaining batches on what is now a signed-out session; either way the events in any batch
- * that never went out are dropped, not requeued.
+ * bearer are re-checked before every batch (not just once for the whole flush) - including a
+ * second bearer check right after the suspending consent lookup, in case sign-out raced that
+ * lookup - and a batch that comes back [EmrgiApiError.Unauthorized] stops the flush instead of
+ * sending the remaining batches on what is now a signed-out session; either way the events in
+ * any batch that never went out are dropped, not requeued.
  */
 class EmrgiAnalytics(
     private val apiClient: EmrgiApiClient,
@@ -63,6 +64,9 @@ class EmrgiAnalytics(
             // the user signs in) is dropped, never sent.
             if (tokenStore.getToken() == null) return
             if (!consentGranted()) return
+            // consentGranted() suspends (e.g. a Firestore read); re-check the bearer after it
+            // returns in case sign-out raced the lookup and cleared it while we were waiting.
+            if (tokenStore.getToken() == null) return
 
             val result = apiClient.post<EventsAck, EventsRequest>("/api/v1/events", body = EventsRequest(batch))
             if (result is EmrgiResult.Failure && result.error == EmrgiApiError.Unauthorized) return
