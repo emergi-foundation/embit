@@ -38,6 +38,13 @@ val devApiBaseUrl = localProperties.getProperty("embit.apiBaseUrl") ?: "https://
 // reporting disabled (SentryCrashReporter is a no-op for a blank DSN).
 fun sentryDsn(envVar: String) = System.getenv(envVar) ?: ""
 
+// WattTime API key: which grid data provider to pay for, if any, is Eric's call, not something
+// this repo decides. Comes from a CI/local secret (WATTTIME_API_KEY), never committed. Empty by
+// default, in which case WattTimeProvider.fromConfig only ever falls back to labeled sample data
+// in debug builds, and reports grid status as unavailable in release builds (see embit's grid
+// mock-data task).
+val wattTimeApiKey = System.getenv("WATTTIME_API_KEY") ?: ""
+
 android {
     namespace = "eco.emergi.embit.android"
     compileSdk = 35
@@ -53,6 +60,8 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        buildConfigField("String", "WATTTIME_API_KEY", "\"$wattTimeApiKey\"")
     }
 
     signingConfigs {

@@ -2,6 +2,7 @@ package eco.emergi.embit.domain.api.providers
 
 import eco.emergi.embit.domain.models.*
 import eco.emergi.embit.domain.repositories.IGridDataProvider
+import eco.emergi.embit.platform.GridProviderConfig
 import kotlinx.datetime.Clock
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.TimeZone
@@ -21,10 +22,15 @@ import kotlin.random.Random
  * - Add authentication (username/password -> access token)
  * - Implement actual HTTP requests
  * - Handle rate limiting and caching
+ *
+ * [useMockData] must only ever be true in a debug build with no [apiKey] configured (see
+ * [fromConfig]) - a release build must never present sample data as a real reading. With no
+ * [apiKey] and [useMockData] false, [fetchGridStatus] reports the grid as unavailable rather
+ * than inventing a number.
  */
 class WattTimeProvider(
     private val apiKey: String? = null,
-    private val useMockData: Boolean = true  // Set to false when API key is available
+    private val useMockData: Boolean = false
 ) : IGridDataProvider {
 
     override val providerName: String = "WattTime"
@@ -32,24 +38,44 @@ class WattTimeProvider(
     companion object {
         private const val BASE_URL = "https://api2.watttime.org/v2"
 
+        const val GRID_STATUS_UNAVAILABLE_MESSAGE = "Grid status not available"
+
         // WattTime uses "balancing authority" regions
         // Examples: CAISO_NORTH (Northern California), PJM (Mid-Atlantic), ERCOT (Texas)
         private val SUPPORTED_REGIONS = setOf(
             "CAISO_NORTH", "CAISO_ZP26", "PJM", "ERCOT", "NYISO",
             "ISONE", "MISO", "SPP", "BPAT", "PACE"
         )
+
+        /**
+         * Build a provider from the app's grid config. Sample data is only ever generated when
+         * no API key is configured AND the build is debug; a release build (or any build with no
+         * key) falls through to [fetchGridStatus] reporting the grid as unavailable.
+         */
+        fun fromConfig(config: GridProviderConfig): WattTimeProvider {
+            val apiKey = config.wattTimeApiKey?.takeIf { it.isNotBlank() }
+            return WattTimeProvider(
+                apiKey = apiKey,
+                useMockData = config.isDebugBuild && apiKey == null
+            )
+        }
     }
 
     override suspend fun fetchGridStatus(location: String): Result<GridStatus> {
-        return if (useMockData || apiKey == null) {
-            // Placeholder: Return mock data until API integration is complete
-            Result.success(generatePlaceholderGridStatus(location))
-        } else {
-            // TODO: Implement real API call
-            // 1. Get access token: POST /login
-            // 2. Get region from location: GET /ba-from-loc?latitude={lat}&longitude={lon}
-            // 3. Get real-time data: GET /index?ba={region}
-            Result.failure(Exception("WattTime API integration not yet implemented"))
+        return when {
+            useMockData ->
+                // Placeholder: debug-only sample data, labeled as such via GridStatus.isSample.
+                Result.success(generatePlaceholderGridStatus(location, isSample = true))
+            apiKey == null ->
+                // No working provider configured - never fabricate a number.
+                Result.failure(Exception(GRID_STATUS_UNAVAILABLE_MESSAGE))
+            else -> {
+                // TODO: Implement real API call
+                // 1. Get access token: POST /login
+                // 2. Get region from location: GET /ba-from-loc?latitude={lat}&longitude={lon}
+                // 3. Get real-time data: GET /index?ba={region}
+                Result.failure(Exception("WattTime API integration not yet implemented"))
+            }
         }
     }
 
@@ -66,7 +92,7 @@ class WattTimeProvider(
      * Placeholder implementation generating realistic grid data
      * Based on typical grid behavior patterns
      */
-    private fun generatePlaceholderGridStatus(location: String): GridStatus {
+    private fun generatePlaceholderGridStatus(location: String, isSample: Boolean): GridStatus {
         val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
         val hour = now.hour
         val isWeekend = now.dayOfWeek == DayOfWeek.SATURDAY || now.dayOfWeek == DayOfWeek.SUNDAY
@@ -146,7 +172,8 @@ class WattTimeProvider(
                 pricePerKwh = pricePerKwh
             ),
             location = location,
-            gridOperator = extractGridOperator(location)
+            gridOperator = extractGridOperator(location),
+            isSample = isSample
         )
     }
 
