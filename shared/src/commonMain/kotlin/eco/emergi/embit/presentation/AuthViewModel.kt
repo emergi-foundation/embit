@@ -9,7 +9,6 @@ import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import eco.emergi.embit.domain.usecases.auth.*
 import eco.emergi.embit.platform.DeviceIdentity
-import eco.emergi.embit.platform.SignedOutSignal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -33,7 +32,6 @@ class AuthViewModel(
     private val authRepository: IAuthRepository,
     private val sessionRepository: EmrgiSessionRepository,
     private val deviceIdentity: DeviceIdentity,
-    private val signedOutSignal: SignedOutSignal,
     private val userPreferencesRepository: IUserPreferencesRepository,
     private val emrgiAnalytics: EmrgiAnalytics,
     private val viewModelScope: CoroutineScope
@@ -66,11 +64,6 @@ class AuthViewModel(
     private var exchangedForUid: String? = null
 
     init {
-        // observeSignedOut() is started immediately, before the session restore below, so a
-        // 401 on the restore's own GET /api/v1/me (handled generically by EmrgiApiClient,
-        // which fires SignedOutSignal) is guaranteed to already have run its Firebase
-        // sign-out by the time observeFirebaseAuthState() starts watching Firebase state.
-        observeSignedOut()
         viewModelScope.launch { restoreSessionThenObserveFirebase() }
     }
 
@@ -79,54 +72,54 @@ class AuthViewModel(
      * backend (`GET /api/v1/me` via [EmrgiSessionRepository.restoreSession]) instead of
      * trusting it blindly, and moves [authState] to the outcome, before starting to observe
      * Firebase auth state. This ordering is what makes a persisted Firebase user get
-     * exchanged only when no bearer was already stored: when the stored bearer is still
-     * valid, [exchangedForUid] is set from it so the (likely still-Authenticated) Firebase
-     * user observed right afterwards isn't redundantly re-exchanged; when the bearer is
-     * rejected (401), [observeSignedOut] has already signed out of Firebase by this point, so
-     * there is no persisted user left to exchange at all.
+     * exchanged only when no bearer was already stored, or that bearer was confirmed rejected
+     * (401 -> [AuthState.Unauthenticated]): a `null` result (network error or 5xx - the bearer
+     * is left untouched, see [EmrgiSessionRepository.restoreSession]'s KDoc) is just as much a
+     * guard against re-exchanging as a confirmed [AuthState.SignedIn] is, since it is no more
+     * evidence the user signed out than a successful check is (EMBIT-A18); only a confirmed
+     * 401 may free the persisted Firebase user below to be exchanged.
      */
     private suspend fun restoreSessionThenObserveFirebase() {
-        sessionRepository.restoreSession()?.let { restored ->
+        val restored = sessionRepository.restoreSession()
+        if (restored != null) {
             _authState.value = restored
-            if (restored == AuthState.SignedIn) {
-                authRepository.getCurrentUser()?.let { exchangedForUid = it.uid }
-            }
+        }
+        if (restored != AuthState.Unauthenticated) {
+            authRepository.getCurrentUser()?.let { exchangedForUid = it.uid }
         }
         observeFirebaseAuthState()
     }
 
     /**
-     * Keeps [currentUser] in sync with Firebase-level auth state, and triggers the emrgi
-     * exchange for an Authenticated user who got there without [confirmCode] or
+     * Keeps [currentUser] and [authState] in sync with Firebase-level auth state: triggers the
+     * emrgi exchange for an Authenticated user who got there without [confirmCode] or
      * [signInWithGoogle] ever being called — namely phone auto-verification
      * (`onVerificationCompleted`, which signs in directly via Firebase with no SMS code to
-     * confirm). [completeFirebaseSignIn]'s `exchangedForUid` guard makes this safe to call
-     * unconditionally here even when the explicit flows already triggered it themselves.
+     * confirm) — and drops back to signed-out state when Firebase reports no user. That second
+     * case covers both an explicit [signOut]/[continueLocalOnly] and, since EMBIT-A18, a
+     * backend 401 that an application-scoped component (`AppStateManager`) handled by calling
+     * [IAuthRepository.signOut] directly while no ViewModel was alive to observe
+     * `SignedOutSignal` itself: this ViewModel never collects that signal, it only reacts to
+     * the Firebase-level state it leaves behind. [completeFirebaseSignIn]'s `exchangedForUid`
+     * guard makes the Authenticated branch safe to call unconditionally even when the explicit
+     * flows already triggered it themselves.
      */
     private fun observeFirebaseAuthState() {
         viewModelScope.launch {
             observeAuthStateUseCase().collect { state ->
-                if (state is AuthState.Authenticated) {
-                    _currentUser.value = state.user
-                    completeFirebaseSignIn(state.user)
+                when (state) {
+                    is AuthState.Authenticated -> {
+                        _currentUser.value = state.user
+                        completeFirebaseSignIn(state.user)
+                    }
+                    is AuthState.Unauthenticated -> {
+                        exchangedForUid = null
+                        _authMethodUsed.value = null
+                        _authState.value = AuthState.Unauthenticated
+                        _currentUser.value = null
+                    }
+                    else -> Unit
                 }
-            }
-        }
-    }
-
-    /**
-     * Reacts to a 401 on any later emrgi call ([SignedOutSignal], fired by [EmrgiApiClient]):
-     * drop back to signed-out state, and sign out of Firebase too (not just drop the emrgi
-     * bearer) so no other ViewModel observing the still-persisted Firebase user re-exchanges it.
-     */
-    private fun observeSignedOut() {
-        viewModelScope.launch {
-            signedOutSignal.events.collect {
-                exchangedForUid = null
-                _authMethodUsed.value = null
-                authRepository.signOut()
-                _authState.value = AuthState.Unauthenticated
-                _currentUser.value = null
             }
         }
     }

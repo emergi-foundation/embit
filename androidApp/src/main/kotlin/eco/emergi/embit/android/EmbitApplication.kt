@@ -41,8 +41,8 @@ import kotlin.time.Duration.Companion.minutes
  * `@Inject`, even though this class itself is `@HiltAndroidApp`.
  *
  * Must instantiate manually (depend on Koin):
- * - AppStateManager (needs TokenStore, BidirectionalSyncUseCase, GetSyncSettingsUseCase,
- *   IAppSettingsRepository)
+ * - AppStateManager (needs TokenStore, EmrgiSessionRepository, BidirectionalSyncUseCase,
+ *   GetSyncSettingsUseCase, IAppSettingsRepository, IAuthRepository, SignedOutSignal)
  */
 @HiltAndroidApp
 class EmbitApplication : Application() {
@@ -77,9 +77,12 @@ class EmbitApplication : Application() {
         appStateManager = AppStateManager(
             context = this,
             tokenStore = GlobalContext.get().get(),
+            sessionRepository = GlobalContext.get().get(),
             bidirectionalSyncUseCase = GlobalContext.get().get(),
             getSyncSettingsUseCase = GlobalContext.get().get(),
-            appSettingsRepository = GlobalContext.get().get()
+            appSettingsRepository = GlobalContext.get().get(),
+            authRepository = GlobalContext.get().get(),
+            signedOutSignal = GlobalContext.get().get()
         )
 
         // Initialize app state manager for automatic sync

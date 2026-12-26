@@ -63,13 +63,25 @@ class EmrgiSessionRepository(
     }
 
     /**
-     * Called once when the app (re)starts: if [tokenStore] already holds a bearer from a
-     * previous session, validates it against `GET /api/v1/me` rather than trusting it
-     * blindly. Returns [AuthState.Unauthenticated] immediately, without touching the network,
-     * when there is no stored bearer to restore. A 401 is handled by [EmrgiApiClient] itself
-     * (clears the token, fires `SignedOutSignal`); this just reports the resulting state. Any
-     * other failure (e.g. a network error) returns null so the caller leaves its current
-     * (not-yet-determined) state alone instead of guessing that the user signed out.
+     * Called once when the app (re)starts to decide whether a persisted session is still good,
+     * in a strict order that the caller ([eco.emergi.embit.presentation.AuthViewModel]) must
+     * preserve: (1) is there a bearer in [tokenStore] at all; (2) if so, confirm it against the
+     * backend via `GET /api/v1/me` instead of trusting it blindly; only once that has
+     * answered - never before - may the caller fall through to re-exchanging a persisted
+     * Firebase ID token via `POST /auth/firebase/exchange`. This bearer-then-`/me`-then-exchange
+     * order is what stops a revoked/expired bearer from being treated as good enough to start an
+     * automatic sync (or anything else) before the backend has actually had a chance to reject
+     * it (EMBIT-A2, residuals in EMBIT-A18).
+     *
+     * Returns [AuthState.Unauthenticated] immediately, without touching the network, when there
+     * is no stored bearer to restore - at that point the caller's persisted Firebase user (if
+     * any) is free to be exchanged. A 401 on `/api/v1/me` is handled by [EmrgiApiClient] itself
+     * (clears the token, fires `SignedOutSignal`); this just reports the resulting
+     * [AuthState.Unauthenticated], which likewise frees the caller to exchange, since the stale
+     * bearer is already gone. Any other failure (e.g. a network error or a 5xx) returns null
+     * instead: the bearer is left untouched (never cleared), and the caller must leave its
+     * current state alone *and* still refrain from re-exchanging - a transient failure here is
+     * not evidence the user signed out, only that this check is inconclusive for now.
      */
     suspend fun restoreSession(): AuthState? {
         if (tokenStore.getToken() == null) return AuthState.Unauthenticated

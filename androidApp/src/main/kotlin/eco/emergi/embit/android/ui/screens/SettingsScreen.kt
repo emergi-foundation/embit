@@ -41,7 +41,6 @@ import eco.emergi.embit.domain.usecases.grid.GetEnergyProductUseCase
 import eco.emergi.embit.domain.usecases.grid.SetEnergyProductUseCase
 import eco.emergi.embit.domain.usecases.sync.*
 import eco.emergi.embit.platform.DeviceIdentity
-import eco.emergi.embit.platform.SignedOutSignal
 import eco.emergi.embit.presentation.AuthViewModel
 import eco.emergi.embit.presentation.SettingsUiState
 import eco.emergi.embit.presentation.SettingsViewModel
@@ -109,7 +108,6 @@ fun SettingsScreen(
     val authRepository: IAuthRepository = koinInject()
     val sessionRepository: EmrgiSessionRepository = koinInject()
     val deviceIdentity: DeviceIdentity = koinInject()
-    val signedOutSignal: SignedOutSignal = koinInject()
     val userPreferencesRepository: eco.emergi.embit.domain.repositories.IUserPreferencesRepository = koinInject()
     val emrgiAnalytics: eco.emergi.embit.data.emrgi.EmrgiAnalytics = koinInject()
 
@@ -125,7 +123,6 @@ fun SettingsScreen(
             authRepository = authRepository,
             sessionRepository = sessionRepository,
             deviceIdentity = deviceIdentity,
-            signedOutSignal = signedOutSignal,
             userPreferencesRepository = userPreferencesRepository,
             emrgiAnalytics = emrgiAnalytics,
             viewModelScope = scope
