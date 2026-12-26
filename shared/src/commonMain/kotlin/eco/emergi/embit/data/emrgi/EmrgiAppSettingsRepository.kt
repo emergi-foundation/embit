@@ -61,6 +61,14 @@ class EmrgiAppSettingsRepository(
     private var generation = 0
     private val visibleFlow = MutableStateFlow(AppSettingsWire())
 
+    /**
+     * The bucket [serverDocCache] and [dirtyCache] are persisted under: [LOCAL_MEMBER_KEY]
+     * before any sign-in, else a stable (non-reversible) hash of the current bearer so two
+     * members signed into the same device never see each other's cache (see
+     * [loadIfNeededLocked]).
+     */
+    private var activeMemberKey: String = LOCAL_MEMBER_KEY
+
     // --- IUserPreferencesRepository -----------------------------------------------------------
 
     override suspend fun getUserPreferences(): Result<UserPreferences> {
@@ -169,20 +177,75 @@ class EmrgiAppSettingsRepository(
         emitAll(visibleFlow)
     }
 
+    /**
+     * Always re-acquires [mutex] (rather than short-circuiting once [loaded] is true) so every
+     * read notices a member switch via [loadIfNeededLocked] - the check itself is cheap once
+     * loaded, since it only compares the active cache bucket to the current bearer.
+     */
     private suspend fun ensureLoaded() {
-        if (loaded) return
         mutex.withLock {
             loadIfNeededLocked()
             visibleFlow.value = mergeServerWithDirty(serverDocCache ?: AppSettingsWire(), dirtyCache)
         }
     }
 
-    /** Must be called while holding [mutex]. */
+    /**
+     * Must be called while holding [mutex]. Loads the cache for the bucket the current bearer
+     * maps to, detecting a member switch since the last call:
+     *  - local-only edits (bucket [LOCAL_MEMBER_KEY]) adopted by a sign-in keep their in-memory
+     *    [dirtyCache] - they are not yet confirmed for any member, so they become this member's
+     *    pending edits instead of being reloaded (and thus dropped) from an empty member bucket.
+     *  - leaving a real member's bucket - signing out (bucket becomes [LOCAL_MEMBER_KEY] again)
+     *    or a different member signing in without this repository observing the sign-out in
+     *    between - clears that member's persisted cache and resets the in-memory state, so
+     *    their settings can never leak into whoever/whatever comes next. [generation] is bumped
+     *    so an in-flight fetch or flush started under their session is discarded if it lands
+     *    after the switch (the same guard [applyFetchedDoc]/[finishFlush] use for a stale GET).
+     */
     private suspend fun loadIfNeededLocked() {
-        if (loaded) return
+        val currentKey = memberKey(tokenStore.getToken())
+        if (loaded) {
+            if (currentKey == activeMemberKey) return
+            if (activeMemberKey != LOCAL_MEMBER_KEY) {
+                syncStateStore.clear(serverDocKey(activeMemberKey))
+                syncStateStore.clear(dirtyKey(activeMemberKey))
+                serverDocCache = null
+                dirtyCache = DirtyEdits()
+                generation += 1
+                visibleFlow.value = AppSettingsWire()
+            } else {
+                syncStateStore.clear(dirtyKey(LOCAL_MEMBER_KEY))
+                activeMemberKey = currentKey
+                persistDirty(dirtyCache)
+                return
+            }
+        }
+        activeMemberKey = currentKey
         serverDocCache = loadServerDocFromCache()
         dirtyCache = loadDirtyFromCache()
+        if (currentKey != LOCAL_MEMBER_KEY) adoptLeftoverLocalDirtyEdits()
         loaded = true
+    }
+
+    /** A stable, non-reversible per-session cache bucket: never the bearer itself, so a plain
+     * (unencrypted) [SyncStateStore] row never holds a usable credential. */
+    private fun memberKey(token: String?): String = token?.let(::fnv1a64Hex) ?: LOCAL_MEMBER_KEY
+
+    /**
+     * Must be called while holding [mutex], with [activeMemberKey] already set to a real
+     * member's bucket. Folds in any local-only edit still sitting in the [LOCAL_MEMBER_KEY]
+     * bucket - covers a cold restart where the process died before an earlier sign-in's
+     * in-memory migration (the local-to-member branch of [loadIfNeededLocked]) ever ran, so
+     * that edit would otherwise never reach any member bucket.
+     */
+    private suspend fun adoptLeftoverLocalDirtyEdits() {
+        val local = syncStateStore.get(dirtyKey(LOCAL_MEMBER_KEY))
+            ?.let { runCatching { json.decodeFromString(DirtyEdits.serializer(), it) }.getOrNull() }
+            ?: return
+        if (local.keys.isEmpty()) return
+        dirtyCache = mergeDirty(dirtyCache, local)
+        syncStateStore.clear(dirtyKey(LOCAL_MEMBER_KEY))
+        persistDirty(dirtyCache)
     }
 
     /** No cached server doc yet: fetch (and wait) so a real baseline exists. Otherwise, refresh
@@ -307,22 +370,26 @@ class EmrgiAppSettingsRepository(
         apiClient.put<AppSettingsWire, AppSettingsWire>(APP_SETTINGS_PATH, doc)
 
     private suspend fun persistServerDoc(doc: AppSettingsWire) {
-        syncStateStore.set(KEY_SERVER_DOC, json.encodeToString(AppSettingsWire.serializer(), doc))
+        syncStateStore.set(serverDocKey(activeMemberKey), json.encodeToString(AppSettingsWire.serializer(), doc))
     }
 
     private suspend fun loadServerDocFromCache(): AppSettingsWire? =
-        syncStateStore.get(KEY_SERVER_DOC)
+        syncStateStore.get(serverDocKey(activeMemberKey))
             ?.let { runCatching { json.decodeFromString(AppSettingsWire.serializer(), it) }.getOrNull() }
 
     private suspend fun persistDirty(dirty: DirtyEdits) {
-        if (dirty.keys.isEmpty()) syncStateStore.clear(KEY_DIRTY)
-        else syncStateStore.set(KEY_DIRTY, json.encodeToString(DirtyEdits.serializer(), dirty))
+        if (dirty.keys.isEmpty()) syncStateStore.clear(dirtyKey(activeMemberKey))
+        else syncStateStore.set(dirtyKey(activeMemberKey), json.encodeToString(DirtyEdits.serializer(), dirty))
     }
 
     private suspend fun loadDirtyFromCache(): DirtyEdits =
-        syncStateStore.get(KEY_DIRTY)
+        syncStateStore.get(dirtyKey(activeMemberKey))
             ?.let { runCatching { json.decodeFromString(DirtyEdits.serializer(), it) }.getOrNull() }
             ?: DirtyEdits()
+
+    private fun serverDocKey(memberKey: String) = "$KEY_SERVER_DOC:$memberKey"
+
+    private fun dirtyKey(memberKey: String) = "$KEY_DIRTY:$memberKey"
 
     private fun describe(error: EmrgiApiError): String = when (error) {
         EmrgiApiError.Unauthorized -> "Not authenticated"
@@ -340,5 +407,19 @@ class EmrgiAppSettingsRepository(
         const val APP_SETTINGS_PATH = "/api/v1/me/app-settings"
         const val KEY_SERVER_DOC = "app_settings_server_doc"
         const val KEY_DIRTY = "app_settings_dirty"
+        const val LOCAL_MEMBER_KEY = "local-only"
     }
+}
+
+/**
+ * 64-bit FNV-1a, hex-encoded. Not cryptographic - only used to bucket an on-device cache per
+ * bearer without ever persisting the bearer itself in plain (unencrypted) [SyncStateStore].
+ */
+private fun fnv1a64Hex(value: String): String {
+    var hash = -3750763034362895579L // FNV offset basis
+    for (byte in value.encodeToByteArray()) {
+        hash = hash xor byte.toLong()
+        hash *= 1099511628211L // FNV prime
+    }
+    return hash.toULong().toString(16)
 }

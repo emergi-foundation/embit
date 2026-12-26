@@ -777,4 +777,71 @@ class EmrgiAppSettingsRepositoryTest {
         assertEquals("dark", emissions.last().theme, "the local edit still wins over the server's fetched value")
         job.cancel()
     }
+
+    // --- Cache is scoped per member: signing out must never leak into the next sign-in -----------
+
+    @Test
+    fun `member B's first read and first PUT never carry member A's cached data`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var serverDoc = AppSettingsWire(preferences = UserPreferencesWire(location = "ERCOT"), updatedAt = 5)
+            val puts = mutableListOf<AppSettingsWire>()
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> respond(encode(serverDoc), HttpStatusCode.OK, jsonHeaders)
+                    HttpMethod.Put -> {
+                        val body = decodeBody(request)
+                        puts.add(body)
+                        serverDoc = body.copy(updatedAt = serverDoc.updatedAt + 1)
+                        respond(encode(serverDoc), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val tokenStore = FakeTokenStore(initialToken = "member-a-token")
+            val syncStateStore = FakeSyncStateStore()
+            val repository = buildRepository(engine, tokenStore = tokenStore, syncStateStore = syncStateStore)
+
+            // Member A reads and caches their own settings.
+            assertEquals("ERCOT", repository.getUserPreferences().getOrNull()!!.location)
+
+            // Member A signs out; member B signs in on the same device - the server now answers
+            // with B's own document (a different location, a lower updated_at).
+            tokenStore.clear()
+            serverDoc = AppSettingsWire(preferences = UserPreferencesWire(location = "PJM"), updatedAt = 1)
+            tokenStore.saveToken("member-b-token")
+
+            // B's own read must reflect B's document, never A's cached "ERCOT".
+            assertEquals("PJM", repository.getUserPreferences().getOrNull()!!.location)
+
+            repository.updateLocation("CAISO")
+
+            assertEquals(1, puts.size)
+            assertEquals(1L, puts[0].updatedAt, "B's own baseline, never A's")
+            assertEquals("CAISO", puts[0].preferences.location, "B's own edit, never any trace of A's data")
+        }
+
+    @Test
+    fun `a 401 clears the signed-out member's cache the same way an explicit sign-out does`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val memberADoc = AppSettingsWire(preferences = UserPreferencesWire(location = "ERCOT"), updatedAt = 5)
+            val tokenStore = FakeTokenStore(initialToken = "member-a-token")
+            val syncStateStore = FakeSyncStateStore()
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> respond(encode(memberADoc), HttpStatusCode.OK, jsonHeaders)
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine, tokenStore = tokenStore, syncStateStore = syncStateStore)
+            assertEquals("ERCOT", repository.getUserPreferences().getOrNull()!!.location)
+
+            // A 401 elsewhere in the app clears the bearer exactly like an explicit sign-out.
+            tokenStore.clear()
+
+            assertEquals(
+                "CAISO_NORTH",
+                repository.getUserPreferences().getOrNull()!!.location,
+                "the signed-out member's cache must not survive as the local-only view"
+            )
+        }
 }

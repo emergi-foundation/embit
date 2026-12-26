@@ -279,3 +279,17 @@ internal fun mergeServerWithDirty(server: AppSettingsWire, dirty: DirtyEdits): A
     vpp = server.vpp.applyPatch(dirty.vpp),
     analyticsConsent = server.analyticsConsent.applyPatch(dirty.analyticsConsent)
 )
+
+/**
+ * Folds [newer]'s per-field overrides on top of [base]'s - [newer]'s fields win wherever it
+ * touches one. Used to adopt a local-only edit still sitting in the local-only cache bucket
+ * (e.g. the process died before an earlier sign-in could migrate it in-memory) into whichever
+ * member bucket is now active, without dropping that member's own already-dirty fields.
+ */
+internal fun mergeDirty(base: DirtyEdits, newer: DirtyEdits): DirtyEdits = DirtyEdits(
+    keys = base.keys + newer.keys,
+    sync = newer.sync?.let { mergePatch(base.sync, it) } ?: base.sync,
+    preferences = newer.preferences?.let { mergePatch(base.preferences, it) } ?: base.preferences,
+    vpp = newer.vpp?.let { mergePatch(base.vpp, it) } ?: base.vpp,
+    analyticsConsent = newer.analyticsConsent?.let { mergePatch(base.analyticsConsent, it) } ?: base.analyticsConsent
+)
