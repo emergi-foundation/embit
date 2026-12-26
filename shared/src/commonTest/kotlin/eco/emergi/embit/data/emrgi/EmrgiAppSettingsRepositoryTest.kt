@@ -607,6 +607,41 @@ class EmrgiAppSettingsRepositoryTest {
         )
     }
 
+    @Test
+    fun `an edit during the initial GET is merged over the fetched baseline, not discarded`() =
+        runTest(UnconfinedTestDispatcher()) {
+            // Differs from the default (true) so a result of "false" can only have come from this
+            // response - never from an empty/defaulted cache.
+            val serverDoc = AppSettingsWire(sync = SyncSettings(autoSyncEnabled = false, maxBatchSize = 250), updatedAt = 5)
+            val gate = CompletableDeferred<Unit>()
+            var getCount = 0
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Get -> {
+                        getCount++
+                        if (getCount == 1) gate.await() // the very first GET: no cached baseline yet
+                        respond(encode(serverDoc), HttpStatusCode.OK, jsonHeaders)
+                    }
+                    HttpMethod.Put -> throw IllegalStateException("offline for this test") // the edit stays dirty
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val repository = buildRepository(engine, dispatcher = Dispatchers.Unconfined)
+
+            val job = launch { repository.getSyncSettings() } // parks on the gated initial GET
+
+            // Races ahead of that in-flight fetch; its own flush attempt fails (offline), so the
+            // edit stays dirty rather than being committed.
+            repository.saveSyncSettings(SyncSettings(maxBatchSize = 5))
+
+            gate.complete(Unit) // the initial GET resolves after the edit
+            job.join()
+
+            val result = repository.getSyncSettings().getOrNull()!!
+            assertFalse(result.autoSyncEnabled, "the fetched baseline must be kept, not discarded")
+            assertEquals(5, result.maxBatchSize, "the dirty edit made during the fetch must still be merged on top")
+        }
+
     // --- Flush atomicity ------------------------------------------------------------------------
 
     @Test

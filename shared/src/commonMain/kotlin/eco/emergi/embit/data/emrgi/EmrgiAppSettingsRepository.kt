@@ -263,15 +263,33 @@ class EmrgiAppSettingsRepository(
         scheduleBackgroundRefresh()
     }
 
+    /**
+     * There is no cached baseline yet, so (unlike [scheduleBackgroundRefresh]) there is nothing to
+     * fall back on: discarding this fetch just because a local edit raced ahead of it and bumped
+     * [generation] would leave [serverDocCache] empty forever. [applyInitialFetchedDoc] keeps it
+     * regardless of [generation] - any edit recorded in the meantime is still merged on top via
+     * the latest [dirtyCache] - and only discards it if the member switched or something else
+     * (a flush, a concurrent fetch) already populated [serverDocCache] while this one was in
+     * flight.
+     */
     private suspend fun fetchAndStore() {
-        val gen = mutex.withLock { generation }
-        fetchFromServer().onSuccess { doc -> applyFetchedDoc(doc, gen) }
+        val memberAtStart = mutex.withLock { activeMemberKey }
+        fetchFromServer().onSuccess { doc -> applyInitialFetchedDoc(doc, memberAtStart) }
     }
 
     private suspend fun scheduleBackgroundRefresh() {
         val gen = mutex.withLock { generation }
         scope.launch {
             fetchFromServer().onSuccess { doc -> applyFetchedDoc(doc, gen) }
+        }
+    }
+
+    private suspend fun applyInitialFetchedDoc(doc: AppSettingsWire, memberAtStart: String) {
+        mutex.withLock {
+            if (activeMemberKey != memberAtStart || serverDocCache != null) return@withLock
+            serverDocCache = doc
+            persistServerDoc(doc)
+            visibleFlow.value = mergeServerWithDirty(doc, dirtyCache)
         }
     }
 
