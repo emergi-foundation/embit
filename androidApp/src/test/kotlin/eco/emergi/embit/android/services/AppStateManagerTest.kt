@@ -1,19 +1,34 @@
 package eco.emergi.embit.android.services
 
 import android.content.Context
+import eco.emergi.embit.data.emrgi.EmrgiApiClient
+import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.domain.models.SyncInterval
 import eco.emergi.embit.domain.models.SyncSettings
 import eco.emergi.embit.domain.repositories.IAppSettingsRepository
+import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
+import eco.emergi.embit.platform.ApiConfig
+import eco.emergi.embit.platform.DefaultSignedOutSignal
+import eco.emergi.embit.platform.SignedOutSignal
 import eco.emergi.embit.platform.TokenStore
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import io.mockk.*
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -21,6 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -32,15 +48,23 @@ import kotlin.test.assertTrue
  * - Sync only runs once per app session
  * - Sync uses correct parameters
  * - Success and failure cases are handled properly
+ * - The first sync of a process is gated on a successful `GET /api/v1/me`, so a
+ *   revoked/expired bearer loaded from disk never triggers a readings upload (EMBIT-A18)
+ * - A 401 on that validation clears the bearer and signs out of Firebase through the one
+ *   application-scoped `SignedOutSignal` handler, with no ViewModel involved at all (EMBIT-A18)
+ *
+ * Runs under [runBlocking] with a real dispatcher (not a virtual-time test dispatcher):
+ * [EmrgiSessionRepository.restoreSession] now makes a real `MockEngine` HTTP round trip on
+ * every sign-in, which (per `EmrgiApiClientConcurrencyTest`) hops onto a real background
+ * dispatcher rather than being virtual-time-controlled, so a `StandardTestDispatcher`'s
+ * `advanceUntilIdle()` cannot reliably drain it; `coVerify(timeout = ...)` polls in real time
+ * instead.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class AppStateManagerTest {
 
-    // Shared with AppStateManager's internal scope so initialize()'s background sync runs on the
-    // same virtual clock as the test and can be driven deterministically with advanceUntilIdle().
-    private val testDispatcher = StandardTestDispatcher()
+    private val jsonHeaders = headersOf(HttpHeaders.ContentType, listOf(ContentType.Application.Json.toString()))
 
     private lateinit var context: Context
     private lateinit var tokenFlow: MutableStateFlow<String?>
@@ -48,6 +72,8 @@ class AppStateManagerTest {
     private lateinit var bidirectionalSyncUseCase: BidirectionalSyncUseCase
     private lateinit var getSyncSettingsUseCase: GetSyncSettingsUseCase
     private lateinit var appSettingsRepository: IAppSettingsRepository
+    private lateinit var authRepository: IAuthRepository
+    private lateinit var signedOutSignal: SignedOutSignal
     private lateinit var appStateManager: AppStateManager
     private val scheduledDataSyncContexts = mutableListOf<Context>()
     private val scheduledDataSyncSettings = mutableListOf<SyncSettings>()
@@ -58,10 +84,17 @@ class AppStateManagerTest {
         tokenFlow = MutableStateFlow(null)
         tokenStore = mockk {
             every { tokenFlow } returns this@AppStateManagerTest.tokenFlow
+            coEvery { getToken() } answers { this@AppStateManagerTest.tokenFlow.value }
+            coEvery { saveToken(any()) } answers { this@AppStateManagerTest.tokenFlow.value = firstArg<String>() }
+            coEvery { clear() } answers { this@AppStateManagerTest.tokenFlow.value = null }
         }
         bidirectionalSyncUseCase = mockk()
         getSyncSettingsUseCase = mockk()
         appSettingsRepository = mockk()
+        authRepository = mockk {
+            coEvery { signOut() } returns Result.success(Unit)
+        }
+        signedOutSignal = DefaultSignedOutSignal()
         scheduledDataSyncContexts.clear()
         scheduledDataSyncSettings.clear()
         coEvery { getSyncSettingsUseCase() } returns Result.success(SyncSettings())
@@ -70,23 +103,41 @@ class AppStateManagerTest {
         every { getSyncSettingsUseCase.observe() } returns flowOf(SyncSettings())
         coEvery { appSettingsRepository.retryPendingWrites() } returns Result.success(Unit)
 
-        appStateManager = AppStateManager(
-            context = context,
-            tokenStore = tokenStore,
-            bidirectionalSyncUseCase = bidirectionalSyncUseCase,
-            getSyncSettingsUseCase = getSyncSettingsUseCase,
-            appSettingsRepository = appSettingsRepository,
-            dispatcher = testDispatcher,
-            scheduleDataSync = { ctx, settings ->
-                scheduledDataSyncContexts.add(ctx)
-                scheduledDataSyncSettings.add(settings)
-            }
-        )
+        appStateManager = buildAppStateManager(defaultMeEngine())
     }
 
     @After
     fun teardown() {
         clearAllMocks()
+    }
+
+    /** Always accepts the bearer, so tests that don't care about the validation step itself can ignore it. */
+    private fun defaultMeEngine(): HttpClientEngine = MockEngine {
+        respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+    }
+
+    private fun buildAppStateManager(engine: HttpClientEngine): AppStateManager {
+        val apiClient = EmrgiApiClient(
+            engine = engine,
+            apiConfig = ApiConfig(baseUrl = "https://example.test"),
+            tokenStore = tokenStore,
+            signedOutSignal = signedOutSignal
+        )
+        return AppStateManager(
+            context = context,
+            tokenStore = tokenStore,
+            bidirectionalSyncUseCase = bidirectionalSyncUseCase,
+            getSyncSettingsUseCase = getSyncSettingsUseCase,
+            appSettingsRepository = appSettingsRepository,
+            sessionRepository = EmrgiSessionRepository(apiClient, tokenStore),
+            authRepository = authRepository,
+            signedOutSignal = signedOutSignal,
+            dispatcher = Dispatchers.Default,
+            scheduleDataSync = { ctx, settings ->
+                scheduledDataSyncContexts.add(ctx)
+                scheduledDataSyncSettings.add(settings)
+            }
+        )
     }
 
     private fun successResult() = BidirectionalSyncUseCase.BidirectionalSyncResult.Success(
@@ -100,14 +151,13 @@ class AppStateManagerTest {
     )
 
     @Test
-    fun `test automatic sync is triggered once an emrgi bearer is stored`() = runTest(testDispatcher) {
+    fun `test automatic sync is triggered once an emrgi bearer is stored`() = runBlocking {
         coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
 
         appStateManager.initialize()
         tokenFlow.value = "emrgi-bearer-token"
-        testDispatcher.scheduler.advanceUntilIdle()
 
-        coVerify(exactly = 1) {
+        coVerify(exactly = 1, timeout = 2000) {
             bidirectionalSyncUseCase(
                 maxUploadBatchSize = 100,
                 maxDownloadLimit = 1000,
@@ -119,12 +169,12 @@ class AppStateManagerTest {
 
     @Test
     fun `test a Firebase user with no stored bearer (eg a 403 not-a-member exchange) never triggers sync`() =
-        runTest(testDispatcher) {
+        runBlocking {
             // Firebase authenticated the user, but the emrgi exchange was rejected (403) or
             // never ran: no bearer ever lands in TokenStore, so automatic sync - which would
             // make a readings request - must never fire.
             appStateManager.initialize()
-            testDispatcher.scheduler.advanceUntilIdle()
+            delay(150)
 
             coVerify(exactly = 0) {
                 bidirectionalSyncUseCase(any(), any(), any(), any())
@@ -132,14 +182,15 @@ class AppStateManagerTest {
         }
 
     @Test
-    fun `test sync only runs once per session even if the bearer is refreshed`() = runTest(testDispatcher) {
+    fun `test sync only runs once per session even if the bearer is refreshed`() = runBlocking {
         coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
 
         appStateManager.initialize()
         tokenFlow.value = "emrgi-bearer-token"
-        testDispatcher.scheduler.advanceUntilIdle()
+        coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+
         tokenFlow.value = "refreshed-emrgi-bearer-token"
-        testDispatcher.scheduler.advanceUntilIdle()
+        delay(150)
 
         coVerify(exactly = 1) {
             bidirectionalSyncUseCase(any(), any(), any(), any())
@@ -147,21 +198,20 @@ class AppStateManagerTest {
     }
 
     @Test
-    fun `test sync handles failure gracefully`() = runTest(testDispatcher) {
+    fun `test sync handles failure gracefully`() = runBlocking {
         coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns
             BidirectionalSyncUseCase.BidirectionalSyncResult.Failure("Network error")
 
         appStateManager.initialize()
         tokenFlow.value = "emrgi-bearer-token"
-        testDispatcher.scheduler.advanceUntilIdle()
 
-        coVerify(exactly = 1) {
+        coVerify(exactly = 1, timeout = 2000) {
             bidirectionalSyncUseCase(any(), any(), any(), any())
         }
     }
 
     @Test
-    fun `test manual sync uses correct parameters`() = runTest(testDispatcher) {
+    fun `test manual sync uses correct parameters`() = runBlocking {
         coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns
             BidirectionalSyncUseCase.BidirectionalSyncResult.Success(
                 uploadedCount = 5,
@@ -192,9 +242,9 @@ class AppStateManagerTest {
     }
 
     @Test
-    fun `test no stored bearer does not trigger sync`() = runTest(testDispatcher) {
+    fun `test no stored bearer does not trigger sync`() = runBlocking {
         appStateManager.initialize()
-        testDispatcher.scheduler.advanceUntilIdle()
+        delay(150)
 
         coVerify(exactly = 0) {
             bidirectionalSyncUseCase(any(), any(), any(), any())
@@ -202,18 +252,18 @@ class AppStateManagerTest {
     }
 
     @Test
-    fun `test clearing the bearer after a sync allows a new sync on the next sign-in`() = runTest(testDispatcher) {
+    fun `test clearing the bearer after a sync allows a new sync on the next sign-in`() = runBlocking {
         coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
 
         appStateManager.initialize()
         tokenFlow.value = "emrgi-bearer-token"
-        testDispatcher.scheduler.advanceUntilIdle()
-        tokenFlow.value = null
-        testDispatcher.scheduler.advanceUntilIdle()
-        tokenFlow.value = "new-emrgi-bearer-token"
-        testDispatcher.scheduler.advanceUntilIdle()
+        coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
 
-        coVerify(exactly = 2) {
+        tokenFlow.value = null
+        delay(100)
+        tokenFlow.value = "new-emrgi-bearer-token"
+
+        coVerify(exactly = 2, timeout = 2000) {
             bidirectionalSyncUseCase(any(), any(), any(), any())
         }
     }
@@ -222,12 +272,12 @@ class AppStateManagerTest {
 
     @Test
     fun `test retryPendingWrites runs on emrgi sign-in before the first automatic sync`() =
-        runTest(testDispatcher) {
+        runBlocking {
             coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
 
             appStateManager.initialize()
             tokenFlow.value = "emrgi-bearer-token"
-            testDispatcher.scheduler.advanceUntilIdle()
+            coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
 
             coVerifyOrder {
                 appSettingsRepository.retryPendingWrites()
@@ -236,14 +286,15 @@ class AppStateManagerTest {
         }
 
     @Test
-    fun `test retryPendingWrites is not repeated when the bearer is refreshed`() = runTest(testDispatcher) {
+    fun `test retryPendingWrites is not repeated when the bearer is refreshed`() = runBlocking {
         coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
 
         appStateManager.initialize()
         tokenFlow.value = "emrgi-bearer-token"
-        testDispatcher.scheduler.advanceUntilIdle()
+        coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+
         tokenFlow.value = "refreshed-emrgi-bearer-token"
-        testDispatcher.scheduler.advanceUntilIdle()
+        delay(150)
 
         coVerify(exactly = 1) { appSettingsRepository.retryPendingWrites() }
     }
@@ -251,12 +302,12 @@ class AppStateManagerTest {
     // ------------------------------------------------------------ DataSyncWorker scheduling (A4)
 
     @Test
-    fun `test DataSyncWorker is scheduled once an emrgi bearer is stored`() = runTest(testDispatcher) {
+    fun `test DataSyncWorker is scheduled once an emrgi bearer is stored`() = runBlocking {
         coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
 
         appStateManager.initialize()
         tokenFlow.value = "emrgi-bearer-token"
-        testDispatcher.scheduler.advanceUntilIdle()
+        coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
 
         // Scheduled exactly once, with the app context
         assertEquals(1, scheduledDataSyncContexts.size)
@@ -265,7 +316,7 @@ class AppStateManagerTest {
 
     @Test
     fun `test DataSyncWorker is scheduled with the member's own sync settings, not a default`() =
-        runTest(testDispatcher) {
+        runBlocking {
             val memberSettings = SyncSettings(
                 autoSyncEnabled = true,
                 syncOnWifiOnly = true,
@@ -277,7 +328,8 @@ class AppStateManagerTest {
 
             appStateManager.initialize()
             tokenFlow.value = "emrgi-bearer-token"
-            testDispatcher.scheduler.advanceUntilIdle()
+            coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+            delay(50)
 
             assertEquals(listOf(memberSettings), scheduledDataSyncSettings)
         }
@@ -286,7 +338,7 @@ class AppStateManagerTest {
 
     @Test
     fun `test DataSyncWorker is rescheduled when the fetched sync settings differ from the initial default`() =
-        runTest(testDispatcher) {
+        runBlocking {
             // The one-shot getter (an empty cache) returns defaults immediately; the real
             // document - fetched in the background - lands afterward via observe() and differs.
             val fetchedSettings = SyncSettings(autoSyncEnabled = false, syncInterval = SyncInterval.HOURLY)
@@ -295,7 +347,8 @@ class AppStateManagerTest {
 
             appStateManager.initialize()
             tokenFlow.value = "emrgi-bearer-token"
-            testDispatcher.scheduler.advanceUntilIdle()
+            coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+            delay(50)
 
             assertEquals(
                 listOf(SyncSettings(), fetchedSettings),
@@ -306,35 +359,115 @@ class AppStateManagerTest {
 
     @Test
     fun `test DataSyncWorker is not rescheduled when the observed settings never change`() =
-        runTest(testDispatcher) {
+        runBlocking {
             coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
 
             appStateManager.initialize()
             tokenFlow.value = "emrgi-bearer-token"
-            testDispatcher.scheduler.advanceUntilIdle()
+            coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+            delay(50)
 
             assertEquals(listOf(SyncSettings()), scheduledDataSyncSettings)
         }
 
     @Test
     fun `test DataSyncWorker scheduling is not repeated when the bearer is refreshed`() =
-        runTest(testDispatcher) {
+        runBlocking {
             coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
 
             appStateManager.initialize()
             tokenFlow.value = "emrgi-bearer-token"
-            testDispatcher.scheduler.advanceUntilIdle()
+            coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+
             tokenFlow.value = "refreshed-emrgi-bearer-token"
-            testDispatcher.scheduler.advanceUntilIdle()
+            delay(150)
 
             assertEquals(1, scheduledDataSyncContexts.size)
         }
 
     @Test
-    fun `test DataSyncWorker is not scheduled without a stored bearer`() = runTest(testDispatcher) {
+    fun `test DataSyncWorker is not scheduled without a stored bearer`() = runBlocking {
         appStateManager.initialize()
-        testDispatcher.scheduler.advanceUntilIdle()
+        delay(150)
 
         assertTrue(scheduledDataSyncContexts.isEmpty())
+    }
+
+    // ------------------------------------------------------------ Validate-before-first-sync (A18)
+
+    @Test
+    fun `test cold start with a stored bearer makes no sync request until GET slash me resolves`() = runBlocking {
+        val meGate = CompletableDeferred<Unit>()
+        var meRequested = false
+        val meEngine = MockEngine { request ->
+            meRequested = true
+            meGate.await()
+            respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+        }
+        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+        val manager = buildAppStateManager(meEngine)
+
+        manager.initialize()
+        tokenFlow.value = "stored-bearer"
+
+        withTimeout(2000) { while (!meRequested) delay(5) }
+        delay(100)
+        coVerify(exactly = 0) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+
+        meGate.complete(Unit)
+        coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `test a 503 from GET slash me defers sync and keeps the bearer`() = runBlocking {
+        val meEngine = MockEngine { respond(content = "", status = HttpStatusCode.ServiceUnavailable) }
+        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+        val manager = buildAppStateManager(meEngine)
+
+        manager.initialize()
+        tokenFlow.value = "stored-bearer"
+        delay(200)
+
+        coVerify(exactly = 0) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+        assertEquals("stored-bearer", tokenFlow.value, "a transient /me failure must never clear the bearer")
+    }
+
+    @Test
+    fun `test a 401 from GET slash me clears the bearer and signs out of Firebase with no ViewModel alive`() =
+        runBlocking {
+            val meEngine = MockEngine { respond(content = "", status = HttpStatusCode.Unauthorized) }
+            val manager = buildAppStateManager(meEngine)
+
+            // No AuthViewModel (or anything else) exists anywhere in this test; AppStateManager
+            // is the only thing that could possibly react to the 401, proving its handler
+            // doesn't depend on one being alive.
+            manager.initialize()
+            tokenFlow.value = "stale-bearer"
+
+            coVerify(exactly = 1, timeout = 2000) { authRepository.signOut() }
+            assertNull(tokenFlow.value, "a 401 must clear the stored bearer")
+            coVerify(exactly = 0) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+        }
+
+    @Test
+    fun `test the stored bearer is validated via GET slash me only once per process`() = runBlocking {
+        var meRequestCount = 0
+        val meEngine = MockEngine { request ->
+            meRequestCount += 1
+            respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+        }
+        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+        val manager = buildAppStateManager(meEngine)
+
+        manager.initialize()
+        tokenFlow.value = "emrgi-bearer-token"
+        coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+
+        tokenFlow.value = null
+        delay(100)
+        tokenFlow.value = "new-emrgi-bearer-token"
+        coVerify(exactly = 2, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+
+        assertEquals(1, meRequestCount, "the stored bearer is validated via GET /api/v1/me only once per process")
     }
 }

@@ -43,7 +43,7 @@ import kotlin.time.Duration.Companion.minutes
  *
  * Must instantiate manually (depend on Koin):
  * - AppStateManager (needs TokenStore, BidirectionalSyncUseCase, GetSyncSettingsUseCase,
- *   IAppSettingsRepository)
+ *   IAppSettingsRepository, EmrgiSessionRepository, IAuthRepository, SignedOutSignal)
  */
 @HiltAndroidApp
 class EmbitApplication : Application() {
@@ -81,7 +81,10 @@ class EmbitApplication : Application() {
             tokenStore = GlobalContext.get().get(),
             bidirectionalSyncUseCase = GlobalContext.get().get(),
             getSyncSettingsUseCase = GlobalContext.get().get(),
-            appSettingsRepository = GlobalContext.get().get()
+            appSettingsRepository = GlobalContext.get().get(),
+            sessionRepository = GlobalContext.get().get(),
+            authRepository = GlobalContext.get().get(),
+            signedOutSignal = GlobalContext.get().get()
         )
 
         // Initialize app state manager for automatic sync

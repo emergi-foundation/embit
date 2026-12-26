@@ -14,10 +14,11 @@ import kotlin.test.assertEquals
 class SignedOutSignalTest {
 
     @Test
-    fun `a late subscriber receives nothing until the next emit`() = runTest(UnconfinedTestDispatcher()) {
+    fun `a late subscriber still receives the most recent emit (replay-safe)`() = runTest(UnconfinedTestDispatcher()) {
         val signal = DefaultSignedOutSignal()
 
-        // First 401: emit before anyone is subscribed.
+        // First 401: emit before anyone is subscribed - e.g. AppStateManager's app-scoped
+        // collector (EMBIT-A18) racing an early validation request's own 401 during startup.
         signal.emit()
 
         val received = mutableListOf<Unit>()
@@ -25,12 +26,12 @@ class SignedOutSignalTest {
             signal.events.toList(received)
         }
 
-        // The late subscriber must not see the already-emitted event (no replay).
-        assertEquals(0, received.size)
-
-        // A fresh emit after subscribing must be delivered.
-        signal.emit()
+        // replay = 1: the late subscriber must still see the already-emitted event.
         assertEquals(1, received.size)
+
+        // A fresh emit after subscribing must also be delivered.
+        signal.emit()
+        assertEquals(2, received.size)
 
         collectorJob.cancel()
     }

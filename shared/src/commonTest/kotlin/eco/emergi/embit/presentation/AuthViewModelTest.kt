@@ -125,7 +125,6 @@ class AuthViewModelTest {
             authRepository = fakeAuthRepository,
             sessionRepository = EmrgiSessionRepository(apiClient, tokenStore),
             deviceIdentity = deviceIdentity,
-            signedOutSignal = signedOutSignal,
             userPreferencesRepository = fakeUserPreferencesRepository,
             emrgiAnalytics = EmrgiAnalytics(
                 apiClient = apiClient,
@@ -397,7 +396,11 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun aLaterSignedOutSignalMovesBackToUnauthenticated() = runTest {
+    fun firebaseGoingUnauthenticatedMovesBackToUnauthenticated() = runTest {
+        // AuthViewModel no longer collects SignedOutSignal itself (EMBIT-A18): that signal's
+        // one app-scoped handler lives in AppStateManager, which reacts to a backend 401 by
+        // calling IAuthRepository.signOut() - this models the resulting Firebase auth state
+        // change, which is what this ViewModel actually observes.
         val testUser = createTestUser()
         val viewModel = createViewModel(signedInEngine())
         testDispatcher.scheduler.advanceUntilIdle()
@@ -407,14 +410,11 @@ class AuthViewModelTest {
         viewModel.authState.first { it == AuthState.SignedIn }
         assertEquals(AuthState.SignedIn, viewModel.authState.value)
 
-        signedOutSignal.emit()
+        fakeAuthRepository.emitAuthState(AuthState.Unauthenticated)
         viewModel.authState.first { it == AuthState.Unauthenticated }
 
         assertEquals(AuthState.Unauthenticated, viewModel.authState.value)
         assertNull(viewModel.currentUser.value)
-        // Not just the emrgi bearer: Firebase itself must be signed out too, so no other
-        // ViewModel observing the (otherwise still-persisted) Firebase user re-exchanges it.
-        assertTrue(fakeAuthRepository.signOutCalled)
     }
 
     @Test
@@ -458,6 +458,33 @@ class AuthViewModelTest {
         viewModel.authState.first { it == AuthState.Unauthenticated }
 
         assertNull(tokenStore.getToken())
+    }
+
+    @Test
+    fun aFreshViewModelWithAStoredBearerAndA503OnGetMeKeepsTheBearerAndNeverReExchanges() = runTest {
+        // A network error or 5xx from GET /api/v1/me must not be treated like a 401: the
+        // bearer stays in TokenStore and the still-persisted Firebase user below must never
+        // be re-exchanged - only AuthState surfaces as "signed in, but unverified" (EMBIT-A18).
+        val testUser = createTestUser()
+        fakeAuthRepository.emitAuthState(AuthState.Authenticated(testUser))
+        fakeAuthRepository.setCurrentUser(testUser)
+        tokenStore.saveToken("stored-bearer")
+        var exchangeCalled = false
+        val meEngine = MockEngine { request ->
+            if (request.url.encodedPath == "/auth/firebase/exchange") exchangeCalled = true
+            respond(content = "", status = HttpStatusCode.ServiceUnavailable)
+        }
+
+        val viewModel = createViewModel(meEngine)
+        viewModel.authState.first { it == AuthState.SignedInUnverified }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(AuthState.SignedInUnverified, viewModel.authState.value)
+        assertEquals("stored-bearer", tokenStore.getToken())
+        assertFalse(
+            exchangeCalled,
+            "a transient /me failure must never fall through to re-exchanging the persisted Firebase user"
+        )
     }
 
     @Test

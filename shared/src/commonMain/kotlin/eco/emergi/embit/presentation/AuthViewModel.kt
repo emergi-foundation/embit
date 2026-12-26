@@ -9,7 +9,6 @@ import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
 import eco.emergi.embit.domain.usecases.auth.*
 import eco.emergi.embit.platform.DeviceIdentity
-import eco.emergi.embit.platform.SignedOutSignal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -19,8 +18,16 @@ import kotlinx.coroutines.launch
  *
  * Firebase authenticates (phone or Google); a successful Firebase sign-in is exchanged for
  * an emrgi bearer session via [sessionRepository]. [authState] reflects that emrgi-authoritative
- * outcome: [AuthState.SignedIn], [AuthState.NotAMember] (local-only, with a join link) or
+ * outcome: [AuthState.SignedIn], [AuthState.SignedInUnverified] (stored bearer kept but not
+ * yet re-confirmed), [AuthState.NotAMember] (local-only, with a join link) or
  * [AuthState.Unauthenticated] (signed out / never signed in / local-only by choice).
+ *
+ * A backend 401 (`SignedOutSignal`, fired by [eco.emergi.embit.data.emrgi.EmrgiApiClient]) is
+ * *not* collected here: that signal's one app-scoped handler lives in `AppStateManager`
+ * (androidApp), so Firebase sign-out on a 401 never depends on a ViewModel being alive
+ * (EMBIT-A18). This ViewModel instead reacts to Firebase's own auth state turning
+ * [AuthState.Unauthenticated] in [observeFirebaseAuthState], which is what that handler's
+ * `IAuthRepository.signOut()` call ultimately produces.
  */
 class AuthViewModel(
     private val observeAuthStateUseCase: ObserveAuthStateUseCase,
@@ -33,7 +40,6 @@ class AuthViewModel(
     private val authRepository: IAuthRepository,
     private val sessionRepository: EmrgiSessionRepository,
     private val deviceIdentity: DeviceIdentity,
-    private val signedOutSignal: SignedOutSignal,
     private val userPreferencesRepository: IUserPreferencesRepository,
     private val emrgiAnalytics: EmrgiAnalytics,
     private val viewModelScope: CoroutineScope
@@ -66,11 +72,6 @@ class AuthViewModel(
     private var exchangedForUid: String? = null
 
     init {
-        // observeSignedOut() is started immediately, before the session restore below, so a
-        // 401 on the restore's own GET /api/v1/me (handled generically by EmrgiApiClient,
-        // which fires SignedOutSignal) is guaranteed to already have run its Firebase
-        // sign-out by the time observeFirebaseAuthState() starts watching Firebase state.
-        observeSignedOut()
         viewModelScope.launch { restoreSessionThenObserveFirebase() }
     }
 
@@ -78,55 +79,55 @@ class AuthViewModel(
      * Validates any bearer already in [eco.emergi.embit.platform.TokenStore] against the
      * backend (`GET /api/v1/me` via [EmrgiSessionRepository.restoreSession]) instead of
      * trusting it blindly, and moves [authState] to the outcome, before starting to observe
-     * Firebase auth state. This ordering is what makes a persisted Firebase user get
-     * exchanged only when no bearer was already stored: when the stored bearer is still
-     * valid, [exchangedForUid] is set from it so the (likely still-Authenticated) Firebase
-     * user observed right afterwards isn't redundantly re-exchanged; when the bearer is
-     * rejected (401), [observeSignedOut] has already signed out of Firebase by this point, so
-     * there is no persisted user left to exchange at all.
+     * Firebase auth state. [EmrgiSessionRepository.restoreSession] only invalidates the
+     * bearer on a 401 (mapped to [AuthState.Unauthenticated]); a network error or 5xx leaves
+     * the bearer in place and returns `null`, surfaced here as [AuthState.SignedInUnverified]
+     * rather than falling through to re-exchange the persisted Firebase user below (EMBIT-A18).
+     * Either way, [exchangedForUid] is set from the current Firebase user so the (likely still
+     * Authenticated) user observed right afterwards isn't redundantly re-exchanged.
      */
     private suspend fun restoreSessionThenObserveFirebase() {
-        sessionRepository.restoreSession()?.let { restored ->
-            _authState.value = restored
-            if (restored == AuthState.SignedIn) {
+        when (val restored = sessionRepository.restoreSession()) {
+            AuthState.SignedIn -> {
+                _authState.value = AuthState.SignedIn
                 authRepository.getCurrentUser()?.let { exchangedForUid = it.uid }
             }
+            null -> {
+                _authState.value = AuthState.SignedInUnverified
+                authRepository.getCurrentUser()?.let { exchangedForUid = it.uid }
+            }
+            else -> _authState.value = restored
         }
         observeFirebaseAuthState()
     }
 
     /**
-     * Keeps [currentUser] in sync with Firebase-level auth state, and triggers the emrgi
-     * exchange for an Authenticated user who got there without [confirmCode] or
-     * [signInWithGoogle] ever being called — namely phone auto-verification
-     * (`onVerificationCompleted`, which signs in directly via Firebase with no SMS code to
-     * confirm). [completeFirebaseSignIn]'s `exchangedForUid` guard makes this safe to call
-     * unconditionally here even when the explicit flows already triggered it themselves.
+     * Keeps [currentUser] in sync with Firebase-level auth state, triggers the emrgi exchange
+     * for an Authenticated user who got there without [confirmCode] or [signInWithGoogle] ever
+     * being called — namely phone auto-verification (`onVerificationCompleted`, which signs in
+     * directly via Firebase with no SMS code to confirm) — and drops back to signed-out state
+     * whenever Firebase itself turns Unauthenticated, e.g. because `AppStateManager`'s
+     * app-scoped handler called [IAuthRepository.signOut] in reaction to a backend 401
+     * (EMBIT-A18), not just this ViewModel's own [signOut]. [completeFirebaseSignIn]'s
+     * `exchangedForUid` guard makes the Authenticated branch safe to call unconditionally here
+     * even when an explicit flow already triggered it itself.
      */
     private fun observeFirebaseAuthState() {
         viewModelScope.launch {
             observeAuthStateUseCase().collect { state ->
-                if (state is AuthState.Authenticated) {
-                    _currentUser.value = state.user
-                    completeFirebaseSignIn(state.user)
+                when (state) {
+                    is AuthState.Authenticated -> {
+                        _currentUser.value = state.user
+                        completeFirebaseSignIn(state.user)
+                    }
+                    AuthState.Unauthenticated -> {
+                        exchangedForUid = null
+                        _authMethodUsed.value = null
+                        _authState.value = AuthState.Unauthenticated
+                        _currentUser.value = null
+                    }
+                    else -> {}
                 }
-            }
-        }
-    }
-
-    /**
-     * Reacts to a 401 on any later emrgi call ([SignedOutSignal], fired by [EmrgiApiClient]):
-     * drop back to signed-out state, and sign out of Firebase too (not just drop the emrgi
-     * bearer) so no other ViewModel observing the still-persisted Firebase user re-exchanges it.
-     */
-    private fun observeSignedOut() {
-        viewModelScope.launch {
-            signedOutSignal.events.collect {
-                exchangedForUid = null
-                _authMethodUsed.value = null
-                authRepository.signOut()
-                _authState.value = AuthState.Unauthenticated
-                _currentUser.value = null
             }
         }
     }

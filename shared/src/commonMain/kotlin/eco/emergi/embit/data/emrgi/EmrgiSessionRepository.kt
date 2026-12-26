@@ -37,6 +37,26 @@ internal data class MeResponse(val id: String? = null)
  * a 403 (not an emrgi member) stores no token and returns [AuthState.NotAMember] with the
  * join link from the response body; any later 401 on another call is handled by
  * [EmrgiApiClient] itself, which clears the token and fires `SignedOutSignal`.
+ *
+ * ### Restore order (EMBIT-A18)
+ * On process start, whatever already holds a [TokenStore] bearer from a previous session
+ * (`AppStateManager`'s automatic sync, [AuthViewModel][eco.emergi.embit.presentation.AuthViewModel])
+ * must follow this exact order, via [restoreSession]:
+ *
+ * 1. **Bearer** - read from [TokenStore]. No bearer means no network call at all: report
+ *    [AuthState.Unauthenticated] immediately.
+ * 2. **`GET /api/v1/me`** - validate that bearer against the backend rather than trusting it
+ *    blindly. A 200 confirms it ([AuthState.SignedIn]); a 401 means it was revoked/expired
+ *    (clears it, [AuthState.Unauthenticated]); a network error or any other 5xx is transient
+ *    and leaves the bearer untouched, reported as `null` rather than guessed at.
+ * 3. **Firebase exchange** - only ever attempted for a Firebase user with *no* bearer to
+ *    restore in step 1, or one this step rejected outright (401). A transient failure in step
+ *    2 (`null`) must never fall through to a fresh exchange of the still-persisted Firebase
+ *    user: the caller keeps the bearer and surfaces a "signed in, but unverified" state
+ *    instead (e.g. [AuthState.SignedInUnverified] in `AuthViewModel`) until a later check
+ *    resolves it one way or the other. This is also why `AppStateManager`'s automatic sync
+ *    must gate its very first run per process on this step succeeding: a revoked/expired
+ *    bearer must never be trusted enough to upload readings before step 2 has rejected it.
  */
 class EmrgiSessionRepository(
     private val apiClient: EmrgiApiClient,
