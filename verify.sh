@@ -16,6 +16,9 @@ n=$(git ls-files | grep -c '/build/' || true)
 for f in androidApp/google-services.json keystore.properties local.properties; do
   git ls-files --error-unmatch "$f" >/dev/null 2>&1 && fail "$f must never be tracked"
 done
+# No literal credential in any tracked file (prints file:line and the rule, never the value).
+python3 -m unittest -q scripts/test_secret_scan.py 2>/dev/null || fail "secret scan self-test"
+python3 scripts/secret_scan.py || fail "secret scan: literal credential in a tracked file"
 
 # 2. Toolchain (a loop worktree has no local.properties; ANDROID_HOME covers it).
 bash scripts/check_env.sh || fail "toolchain check failed"
