@@ -195,7 +195,9 @@ class EmrgiSyncRepositoryTest {
 
         assertEquals(2, requestCount)
         assertEquals(listOf("a", "b"), result.getOrNull()?.map { it.clientUuid })
-        assertEquals("cursor-a", syncStateStore.get("restore_cursor"))
+        // The backlog is exhausted (next_since == null on the last page): the cursor is cleared,
+        // not left at the last page, so a later restore starts over from startTimestamp.
+        assertEquals(null, syncStateStore.get("restore_cursor"))
     }
 
     @Test
@@ -328,7 +330,8 @@ class EmrgiSyncRepositoryTest {
 
         assertEquals(listOf(listOf("b"), listOf("c")), pages)
         assertEquals(listOf("b", "c"), run2.getOrNull()?.map { it.clientUuid })
-        assertEquals("cursor-b", syncStateStore.get("restore_cursor"))
+        // The backlog is now exhausted: the cursor is cleared rather than left at "cursor-b".
+        assertEquals(null, syncStateStore.get("restore_cursor"))
     }
 
     @Test
@@ -386,6 +389,34 @@ class EmrgiSyncRepositoryTest {
             assertEquals(1, partial.failedCount)
             assertTrue(partial.error.contains(batch[0].clientUuid))
             assertTrue(partial.error.contains("invalid"))
+        }
+
+    @Test
+    fun `a local ack failure after a successful upload is reported as a partial failure, not Success`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val engine = MockEngine { request ->
+                val body = uploadRequestBody(request)
+                respond(
+                    content = wireJson.encodeToString(
+                        ReadingsUploadResponse.serializer(),
+                        ReadingsUploadResponse(accepted = body.items.size, duplicates = 0)
+                    ),
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders
+                )
+            }
+            val batteryRepository = FakeBatteryRepository().apply { shouldFailMarkSynced = true }
+            val repository = buildRepository(engine, batteryRepository)
+
+            val result = repository.syncBatteryReadings(readings(3))
+
+            assertEquals(1, batteryRepository.markedSyncedCalls.size, "the ack was attempted")
+            assertTrue(result !is SyncResult.Success, "server accepted the batch but the local ack failed")
+            assertTrue(result is SyncResult.PartialSuccess)
+            val partial = result as SyncResult.PartialSuccess
+            assertEquals(0, partial.syncedCount, "accepted-but-unacked readings are not counted as synced")
+            assertEquals(3, partial.ackFailed)
+            assertTrue(partial.ackFailureReason?.contains("markReadingsAsSynced failed") == true)
         }
 
     @Test
@@ -471,6 +502,45 @@ class EmrgiSyncRepositoryTest {
 
             assertEquals(1, requestCount, "still inside the persisted window: no second request")
             assertTrue(secondResult.isFailure)
+        }
+
+    @Test
+    fun `three consecutive runs over a 2500-reading backlog cap each at limit and clear the cursor`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val totalBacklog = 2500
+            val engine = MockEngine { request ->
+                val since = request.url.parameters["since"]!!
+                val pageLimit = request.url.parameters["limit"]!!.toInt()
+                val startIndex = if (since == "1970-01-01T00:00:00Z") 0 else since.removePrefix("cursor-").toInt()
+                val endIndex = minOf(startIndex + pageLimit, totalBacklog)
+                val items = (startIndex until endIndex).map { sampleWireReading("r${it + 1}") }
+                val nextSince = if (endIndex < totalBacklog) "cursor-$endIndex" else null
+                respond(
+                    content = wireJson.encodeToString(
+                        RestorePageResponse.serializer(),
+                        RestorePageResponse(items = items, nextSince = nextSince)
+                    ),
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders
+                )
+            }
+            val syncStateStore = FakeSyncStateStore(mapOf("device_id" to DEVICE_ID))
+            val repository = buildRepository(engine, syncStateStore = syncStateStore)
+
+            val run1 = repository.fetchBatteryReadings(startTimestamp = 0, endTimestamp = 0, limit = 1000)
+            val run2 = repository.fetchBatteryReadings(startTimestamp = 0, endTimestamp = 0, limit = 1000)
+            val run3 = repository.fetchBatteryReadings(startTimestamp = 0, endTimestamp = 0, limit = 1000)
+
+            assertEquals(1000, run1.getOrNull()?.size)
+            assertEquals(1000, run2.getOrNull()?.size)
+            assertEquals(500, run3.getOrNull()?.size)
+            assertEquals(
+                (1..totalBacklog).map { "r$it" },
+                (run1.getOrNull().orEmpty() + run2.getOrNull().orEmpty() + run3.getOrNull().orEmpty())
+                    .map { it.clientUuid }
+            )
+            // The backlog is now fully restored: the cursor is cleared (next_since null).
+            assertEquals(null, syncStateStore.get("restore_cursor"))
         }
 
     private fun sampleWireReading(clientUuid: String) = ReadingWireModel(

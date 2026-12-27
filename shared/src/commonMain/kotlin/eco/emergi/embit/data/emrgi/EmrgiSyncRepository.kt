@@ -95,6 +95,8 @@ class EmrgiSyncRepository(
         val plan = chunkForUpload(readings)
         var totalSynced = 0
         var totalFailed = plan.dropped.size
+        var ackFailed = 0
+        var ackFailureReason: String? = null
         val failureReasons = plan.dropped.map { it.reason }.toMutableList()
         var stopReason: String? = null
         val queue = ArrayDeque(plan.batches)
@@ -106,6 +108,16 @@ class EmrgiSyncRepository(
                     totalSynced += outcome.syncedCount
                     totalFailed += outcome.rejected.size
                     outcome.rejected.forEach { failureReasons.add("${it.clientUuid}: ${it.reason}") }
+                }
+                is BatchOutcome.AckFailed -> {
+                    // The server accepted/deduped these, but the local write failed: they are
+                    // not counted as synced and stay unsynced, so the next run re-sends them
+                    // (the server dedupes by client_uuid).
+                    totalFailed += outcome.rejected.size
+                    outcome.rejected.forEach { failureReasons.add("${it.clientUuid}: ${it.reason}") }
+                    ackFailed += outcome.acceptedCount
+                    ackFailureReason = outcome.reason
+                    stopReason = "Local ack of ${outcome.acceptedCount} reading(s) failed: ${outcome.reason}"
                 }
                 is BatchOutcome.SplitRequired -> {
                     val mid = batch.size / 2
@@ -132,6 +144,13 @@ class EmrgiSyncRepository(
         }
 
         return when {
+            ackFailed > 0 -> SyncResult.PartialSuccess(
+                syncedCount = totalSynced,
+                failedCount = readings.size - totalSynced,
+                error = reason ?: ackFailureReason.orEmpty(),
+                ackFailed = ackFailed,
+                ackFailureReason = ackFailureReason
+            )
             reason != null && totalSynced > 0 -> SyncResult.PartialSuccess(totalSynced, readings.size - totalSynced, reason)
             reason != null -> SyncResult.Failure(reason)
             totalFailed > 0 -> SyncResult.PartialSuccess(totalSynced, totalFailed, failureReasons.joinToString("; "))
@@ -148,10 +167,17 @@ class EmrgiSyncRepository(
                 val rejected = result.data.rejected
                 val rejectedUuids = rejected.map { it.clientUuid }.toSet()
                 val syncedUuids = batch.map { it.clientUuid }.filterNot { it in rejectedUuids }
-                if (syncedUuids.isNotEmpty()) {
-                    batteryRepository.markReadingsAsSynced(syncedUuids, nowMillis())
+                if (syncedUuids.isEmpty()) {
+                    BatchOutcome.Uploaded(0, rejected)
+                } else {
+                    val ackResult = batteryRepository.markReadingsAsSynced(syncedUuids, nowMillis())
+                    if (ackResult.isFailure) {
+                        val message = ackResult.exceptionOrNull()?.message ?: "local markReadingsAsSynced failed"
+                        BatchOutcome.AckFailed(syncedUuids.size, rejected, message)
+                    } else {
+                        BatchOutcome.Uploaded(syncedUuids.size, rejected)
+                    }
                 }
-                BatchOutcome.Uploaded(syncedUuids.size, rejected)
             }
             is EmrgiResult.Failure -> when (val error = result.error) {
                 EmrgiApiError.PayloadTooLarge ->
@@ -239,7 +265,11 @@ class EmrgiSyncRepository(
         val imported = mutableListOf<SyncableBatteryReading>()
 
         while (imported.size < limit) {
-            val query = "since=${since.encodeURLQueryComponent()}&limit=$limit"
+            // Request only the room left in this run's cap, not the full per-run limit again, so
+            // a backend whose own page size matches the requested limit can never cause a run to
+            // import more than limit readings in total.
+            val pageLimit = limit - imported.size
+            val query = "since=${since.encodeURLQueryComponent()}&limit=$pageLimit"
             val path = "$DEVICES_PATH/$deviceId/readings?$query"
             when (val result = apiClient.get<RestorePageResponse>(path, flagGated = true)) {
                 is EmrgiResult.Success -> {
@@ -253,8 +283,13 @@ class EmrgiSyncRepository(
                     }
                     imported += page
                     val nextSince = result.data.nextSince
-                    syncStateStore.set(KEY_RESTORE_CURSOR, nextSince ?: since)
-                    if (nextSince == null) break
+                    if (nextSince == null) {
+                        // No more data behind the cursor: clear it so the next restore (e.g.
+                        // after deleteAllSyncedData) starts over from startTimestamp again.
+                        syncStateStore.clear(KEY_RESTORE_CURSOR)
+                        break
+                    }
+                    syncStateStore.set(KEY_RESTORE_CURSOR, nextSince)
                     since = nextSince
                 }
                 is EmrgiResult.Failure -> {
@@ -331,6 +366,7 @@ class EmrgiSyncRepository(
 
     private sealed class BatchOutcome {
         data class Uploaded(val syncedCount: Int, val rejected: List<RejectedItem> = emptyList()) : BatchOutcome()
+        data class AckFailed(val acceptedCount: Int, val rejected: List<RejectedItem>, val reason: String) : BatchOutcome()
         data object SplitRequired : BatchOutcome()
         data class RateLimited(val retryAfterSeconds: Int) : BatchOutcome()
         data object FeatureOff : BatchOutcome()
