@@ -57,13 +57,16 @@ TOKEN_RULES = [
 ]
 
 MIN_LEN = 8
+# Code that reads a value rather than holding one: config.apiKey, settings?.token,
+# props.getProperty("x"), BuildConfig.KEY -- an identifier chain with `.`/`?.`, maybe a call.
+CODE_REF = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\??\.[A-Za-z_][A-Za-z0-9_]*)+(?:\(.*)?\??$")
 PEM_BEGIN = re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----")
 KEY_BODY = re.compile(r"[A-Za-z0-9+/=]{40,}")
 
 
 def _is_secret_value(v: str) -> bool:
     v = v.strip().rstrip(".")
-    if len(v) < MIN_LEN or PLACEHOLDER.match(v):
+    if len(v) < MIN_LEN or PLACEHOLDER.match(v) or CODE_REF.match(v):
         return False
     # A bare identifier with no digit or symbol is far more often a name than a password.
     return bool(re.search(r"[0-9!@#%^&*+=?~]", v))
