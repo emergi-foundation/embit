@@ -32,17 +32,28 @@ interface ISyncRepository {
     suspend fun getSyncStatus(): SyncStatus
 
     /**
-     * Get battery readings from the cloud for the current user
-     * Useful for restoring data on a new device
+     * Get battery readings from the cloud for the current user.
+     * Useful for restoring data on a new device.
+     *
+     * Bounded-run restore contract: a single call imports **at most [limit] readings**, not the
+     * whole backlog - [limit] is a per-run cap, not a request size. A call may page internally
+     * (one or more server pages) to fill that cap, and the restore cursor is persisted after
+     * *every* page, not just at the end of the run, so a run that stops early (hitting [limit],
+     * or a transient failure) leaves the cursor at the last page that completed. The next call
+     * resumes from that persisted cursor rather than restarting, so a backlog larger than [limit]
+     * is restored across multiple calls (e.g. one per worker invocation). Once the backend
+     * reports no further page (`next_since == null`), the persisted cursor is cleared so a later
+     * restore (e.g. after [deleteAllSyncedData]) starts over from [startTimestamp] again.
      *
      * @param startTimestamp Start of time range (inclusive)
      * @param endTimestamp End of time range (inclusive)
-     * @param limit Maximum number of readings to fetch
+     * @param limit Maximum number of readings to import in this call (the per-run cap described
+     * above), not a hint for the server's own page size
      * @param onPageFetched Called with each page as it is fetched, before advancing the restore
      * cursor past that page. A failure result (including one from a failing local insert inside
      * the callback) stops paging immediately and leaves the persisted cursor at the last page
      * for which this callback succeeded, so the next restore run re-fetches from there.
-     * @return List of syncable battery readings
+     * @return List of syncable battery readings imported by this call (at most [limit])
      */
     suspend fun fetchBatteryReadings(
         startTimestamp: Long,

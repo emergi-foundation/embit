@@ -29,6 +29,7 @@ class FakeBatteryRepository : IBatteryRepository {
     var shouldFailInsert = false
     var shouldFailGetReadings = false
     var shouldFailCalculateStatistics = false
+    var shouldFailMarkSynced = false
 
     // Test helper to set mock statistics
     fun setStatistics(stats: BatteryStatistics?) {
@@ -220,7 +221,11 @@ class FakeBatteryRepository : IBatteryRepository {
 
     override suspend fun markReadingsAsSynced(clientUuids: List<String>, syncTimestamp: Long): Result<Unit> {
         markedSyncedCalls.add(clientUuids)
-        return Result.success(Unit)
+        return if (shouldFailMarkSynced) {
+            Result.failure(Exception("markReadingsAsSynced failed"))
+        } else {
+            Result.success(Unit)
+        }
     }
 
     // Test helper methods

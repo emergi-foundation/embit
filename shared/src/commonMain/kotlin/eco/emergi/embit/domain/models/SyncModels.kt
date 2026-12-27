@@ -67,11 +67,23 @@ data class SyncStatus(
 )
 
 /**
- * Sync operation result
+ * Sync operation result.
+ *
+ * [PartialSuccess.ackFailed] counts readings the server accepted (or deduplicated) but whose
+ * local `markReadingsAsSynced` write then failed: those readings are *not* included in
+ * [PartialSuccess.syncedCount] and stay unsynced locally, so the next run re-sends them - safe
+ * because the server dedupes uploads by `client_uuid`. [PartialSuccess.ackFailureReason] carries
+ * the local failure's message.
  */
 sealed class SyncResult {
     data class Success(val syncedCount: Int, val timestamp: Long) : SyncResult()
-    data class PartialSuccess(val syncedCount: Int, val failedCount: Int, val error: String) : SyncResult()
+    data class PartialSuccess(
+        val syncedCount: Int,
+        val failedCount: Int,
+        val error: String,
+        val ackFailed: Int = 0,
+        val ackFailureReason: String? = null
+    ) : SyncResult()
     data class Failure(val error: String) : SyncResult()
 }
 
