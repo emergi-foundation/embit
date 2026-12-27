@@ -58,8 +58,8 @@ class LeavesAlone(unittest.TestCase):
     def test_quoted_dotted_literal_is_still_a_secret(self):
         # review finding 2026-12-26: the code-reference exemption must not swallow a
         # quoted literal that happens to look like an identifier chain
-        self.assertEqual(len(ss.scan_text('password = "release2026.signing"')), 1)
-        self.assertEqual(len(ss.scan_text("storePassword='keys2026.prod'")), 1)
+        self.assertEqual(len(ss.scan_text('password = "release2026.signing"')), 1)  # secret-scan: allow
+        self.assertEqual(len(ss.scan_text("storePassword='keys2026.prod'")), 1)  # secret-scan: allow
         self.assertEqual(ss.scan_text("password = config.storePassword"), [])
 
     def test_placeholders_and_references(self):
