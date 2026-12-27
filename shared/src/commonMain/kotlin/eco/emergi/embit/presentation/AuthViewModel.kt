@@ -84,27 +84,35 @@ class AuthViewModel(
 
     /**
      * Validates any bearer already in [eco.emergi.embit.platform.TokenStore] against the
-     * backend (`GET /api/v1/me` via [EmrgiSessionRepository.restoreSession]) instead of
+     * backend (`GET /api/v1/me` via [EmrgiSessionRepository.restoreSessionOutcome]) instead of
      * trusting it blindly, and moves [authState] to the outcome, before starting to observe
-     * Firebase auth state. [EmrgiSessionRepository.restoreSession] only invalidates the
-     * bearer on a 401 (mapped to [AuthState.Unauthenticated]); a network error or 5xx leaves
-     * the bearer in place and returns `null`, surfaced here as [AuthState.SignedInUnverified]
+     * Firebase auth state. A [EmrgiSessionRepository.RestoreOutcome.TransientFailure] (network
+     * error or 5xx) leaves the bearer in place, surfaced here as [AuthState.SignedInUnverified]
      * rather than falling through to re-exchange the persisted Firebase user below (EMBIT-A18).
-     * Either way - including the 401 branch below - [exchangedForUid] is set from the current
-     * Firebase user so the (likely still Authenticated) user observed right afterwards isn't
-     * redundantly re-exchanged: a 401 clears the bearer and triggers `AppStateManager`'s
-     * `IAuthRepository.signOut()` asynchronously, so Firebase may still report this uid as
-     * Authenticated for a moment after [restoreSession] already rejected its bearer, and that
-     * window must not mint a fresh bearer out from under the sign-out in flight
-     * (EMBIT-A18 round 4 item 3).
+     *
+     * [exchangedForUid] is set from the current Firebase user for every outcome *except*
+     * [EmrgiSessionRepository.RestoreOutcome.NoBearer]: a
+     * [EmrgiSessionRepository.RestoreOutcome.Rejected] (401) clears the bearer and triggers
+     * `AppStateManager`'s `IAuthRepository.signOut()` asynchronously, so Firebase may still
+     * report this uid as Authenticated for a moment after that rejection, and that window must
+     * not mint a fresh bearer out from under the sign-out in flight (round 4 item 3) - same for
+     * [EmrgiSessionRepository.RestoreOutcome.Validated]/
+     * [EmrgiSessionRepository.RestoreOutcome.TransientFailure], which already settled (or
+     * provisionally kept) a session for this uid. A Firebase user with *no* bearer to restore in
+     * the first place, though, genuinely needs its very first exchange to run below, so this
+     * guard must stay unset there (EMBIT-A18 round 5 item 2).
      */
     private suspend fun restoreSessionThenObserveFirebase() {
-        when (val restored = sessionRepository.restoreSession()) {
-            AuthState.SignedIn -> _authState.value = AuthState.SignedIn
-            null -> _authState.value = AuthState.SignedInUnverified
-            else -> _authState.value = restored
+        val outcome = sessionRepository.restoreSessionOutcome()
+        _authState.value = when (outcome) {
+            EmrgiSessionRepository.RestoreOutcome.Validated -> AuthState.SignedIn
+            EmrgiSessionRepository.RestoreOutcome.TransientFailure -> AuthState.SignedInUnverified
+            EmrgiSessionRepository.RestoreOutcome.Rejected,
+            EmrgiSessionRepository.RestoreOutcome.NoBearer -> AuthState.Unauthenticated
         }
-        authRepository.getCurrentUser()?.let { exchangedForUid = it.uid }
+        if (outcome != EmrgiSessionRepository.RestoreOutcome.NoBearer) {
+            authRepository.getCurrentUser()?.let { exchangedForUid = it.uid }
+        }
         observeFirebaseAuthState()
     }
 

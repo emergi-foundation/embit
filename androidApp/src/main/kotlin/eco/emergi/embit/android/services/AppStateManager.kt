@@ -17,10 +17,12 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 
 /**
  * Manages app-level state transitions driven by the emrgi session.
@@ -47,9 +49,15 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * A transient failure validating the bearer (offline, 5xx, network error) does not give up
  * for the rest of the process: [validateBearerWithRetry] retries with capped backoff
- * ([validationRetryDelaysMs]) and wakes up early on [networkAvailability] regaining a
- * connection, so a cold start that happens to be offline still syncs once connectivity (and
- * the backend) come back (EMBIT-A18 round 4 item 1).
+ * ([validationRetryDelaysMs], bounded by [maxValidationAttempts]) and wakes up early on
+ * [networkAvailability] regaining a connection, so a cold start that happens to be offline
+ * still syncs once connectivity (and the backend) come back (EMBIT-A18 round 4 item 1). That
+ * early wakeup subscribes to [networkAvailability] exactly once for the whole retry lifetime,
+ * not freshly per attempt, and discards whatever (if anything) is already waiting the moment it
+ * subscribes: a source that fires synchronously at subscription time - e.g. Android's
+ * `ConnectivityManager` delivering `onAvailable` right at `registerNetworkCallback` when a
+ * network is already up - is not a genuine lost-then-regained transition and must not shortcut
+ * the backoff (EMBIT-A18 round 5 item 1).
  *
  * Also owns the one application-scoped reaction to [SignedOutSignal] (a backend 401 on
  * *any* emrgi call, from this class's own validation above or anywhere else, e.g. a
@@ -71,7 +79,8 @@ class AppStateManager(
     private val scheduleDataSync: (Context, SyncSettings) -> Unit =
         { ctx, settings -> DataSyncScheduler.schedulePeriodicSync(ctx, settings) },
     private val networkAvailability: NetworkAvailability = AndroidNetworkAvailability(context),
-    private val validationRetryDelaysMs: List<Long> = listOf(30_000L, 120_000L, 600_000L)
+    private val validationRetryDelaysMs: List<Long> = listOf(30_000L, 120_000L, 600_000L),
+    private val maxValidationAttempts: Int = 1000
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val TAG = "AppStateManager"
@@ -119,9 +128,10 @@ class AppStateManager(
         Log.d(TAG, "emrgi bearer present")
         if (hasInitializedSync) return
         if (!bearerValidationGate.validated.value && !validateBearerWithRetry()) {
-            // A 401 already cleared the bearer (tokenFlow will emit null next, handled by
-            // onEmrgiSignedOut); validateBearerWithRetry() only returns false in that case.
-            Log.w(TAG, "the stored bearer was rejected (401); deferring to the sign-out it triggered")
+            // Either a 401 already cleared the bearer (tokenFlow will emit null next, handled
+            // by onEmrgiSignedOut) or maxValidationAttempts was exhausted on transient failures
+            // alone; either way, this sign-in must not start automatic sync.
+            Log.w(TAG, "the stored bearer could not be validated; not starting automatic sync")
             return
         }
         hasInitializedSync = true
@@ -139,25 +149,45 @@ class AppStateManager(
      * transient failure (network error / 5xx) instead of giving up for the rest of the process
      * (EMBIT-A18 round 4 item 1). Returns `true` once validated (and marks
      * [bearerValidationGate]), `false` on a 401 (the bearer was rejected outright - already
-     * cleared and handled elsewhere). Each retry re-reads the bearer from [sessionRepository]
-     * itself, so a bearer rotation mid-retry is naturally picked up without restarting this loop.
+     * cleared and handled elsewhere) or once [maxValidationAttempts] is exhausted (EMBIT-A18
+     * round 5 item 1 - this loop must be bounded, not an uncapped `while(true)`; a bearer that
+     * is later rotated or re-validated gets a fresh attempt budget via a new `onEmrgiSignedIn`
+     * call). Each retry re-reads the bearer from [sessionRepository] itself, so a bearer
+     * rotation mid-retry is naturally picked up without restarting this loop.
+     *
+     * [networkAvailability] is subscribed to exactly once, before the loop starts, rather than
+     * freshly per attempt: whatever (if anything) is already pending the moment that
+     * subscription starts is drained and discarded immediately, since it can only be a
+     * subscription-time artifact (see the class KDoc) rather than a transition that happened
+     * *during* a wait - only events received after that point can shortcut a backoff delay.
      */
-    private suspend fun validateBearerWithRetry(): Boolean {
-        var attempt = 0
-        while (true) {
-            when (sessionRepository.restoreSession()) {
-                AuthState.SignedIn -> {
-                    bearerValidationGate.markValidated()
-                    return true
-                }
-                AuthState.Unauthenticated -> return false
-                else -> {
-                    val delayMs = validationRetryDelaysMs.getOrElse(attempt) { validationRetryDelaysMs.last() }
-                    Log.w(TAG, "could not validate the stored bearer (attempt ${attempt + 1}); retrying in ${delayMs}ms")
-                    withTimeoutOrNull(delayMs) { networkAvailability.events.first() }
-                    attempt += 1
+    private suspend fun validateBearerWithRetry(): Boolean = coroutineScope {
+        val wakeups = Channel<Unit>(Channel.CONFLATED)
+        val wakeupCollector = launch { networkAvailability.events.collect { wakeups.trySend(Unit) } }
+        yield()
+        wakeups.tryReceive()
+
+        try {
+            var attempt = 0
+            while (attempt < maxValidationAttempts) {
+                when (sessionRepository.restoreSession()) {
+                    AuthState.SignedIn -> {
+                        bearerValidationGate.markValidated()
+                        return@coroutineScope true
+                    }
+                    AuthState.Unauthenticated -> return@coroutineScope false
+                    else -> {
+                        val delayMs = validationRetryDelaysMs.getOrElse(attempt) { validationRetryDelaysMs.last() }
+                        Log.w(TAG, "could not validate the stored bearer (attempt ${attempt + 1}); retrying in ${delayMs}ms")
+                        withTimeoutOrNull(delayMs) { wakeups.receive() }
+                        attempt += 1
+                    }
                 }
             }
+            Log.w(TAG, "giving up validating the stored bearer after $maxValidationAttempts attempts")
+            false
+        } finally {
+            wakeupCollector.cancel()
         }
     }
 

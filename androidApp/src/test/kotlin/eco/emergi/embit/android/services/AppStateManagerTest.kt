@@ -17,20 +17,32 @@ import eco.emergi.embit.platform.SignedOutSignal
 import eco.emergi.embit.platform.TokenStore
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
+import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.mockk.*
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
@@ -56,13 +68,18 @@ import kotlin.test.assertTrue
  * - A 401 on that validation clears the bearer and signs out of Firebase through the one
  *   application-scoped `SignedOutSignal` handler, with no ViewModel involved at all (EMBIT-A18)
  *
- * Runs under [runBlocking] with a real dispatcher (not a virtual-time test dispatcher):
- * [EmrgiSessionRepository.restoreSession] now makes a real `MockEngine` HTTP round trip on
- * every sign-in, which (per `EmrgiApiClientConcurrencyTest`) hops onto a real background
- * dispatcher rather than being virtual-time-controlled, so a `StandardTestDispatcher`'s
- * `advanceUntilIdle()` cannot reliably drain it; `coVerify(timeout = ...)` polls in real time
- * instead.
+ * Most tests here run under [runBlocking] with a real dispatcher (not a virtual-time test
+ * dispatcher): [EmrgiSessionRepository.restoreSession] makes a real `MockEngine` HTTP round
+ * trip on every sign-in, which (per `EmrgiApiClientConcurrencyTest`) hops onto a real
+ * background dispatcher rather than being virtual-time-controlled by default, so a
+ * `StandardTestDispatcher`'s `advanceUntilIdle()` cannot reliably drain it there; `coVerify(
+ * timeout = ...)` polls in real time instead. The retry/backoff tests are the exception: they
+ * bind the `MockEngine`'s own request dispatch to the same `StandardTestDispatcher` the manager
+ * uses (see `buildVirtualTimeAppStateManager`), which *does* make them fully virtual-time
+ * controlled, so they run under [runTest] with no real-time waits at all (EMBIT-A18 round 5
+ * item 3).
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class AppStateManagerTest {
@@ -119,6 +136,17 @@ class AppStateManagerTest {
         respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
     }
 
+    /**
+     * Models the Android registration-time artifact this guards against: the device is already
+     * online, so `events` emits the moment it is first collected and never again - not a
+     * genuine lost-then-regained transition. A named top-level class (rather than an object
+     * expression inline in a test) keeps the generated class name short enough for the
+     * filesystem once nested under a long backtick-named test function (round 5 item 1).
+     */
+    private class ImmediatelyOnlineNetworkAvailability : NetworkAvailability {
+        override val events: Flow<Unit> = flow { emit(Unit) }
+    }
+
     /** Never emits, so tests that don't care about the connectivity-triggered retry can ignore it. */
     private fun noNetworkAvailability(): NetworkAvailability = object : NetworkAvailability {
         override val events: Flow<Unit> = MutableSharedFlow()
@@ -127,7 +155,9 @@ class AppStateManagerTest {
     private fun buildAppStateManager(
         engine: HttpClientEngine,
         networkAvailability: NetworkAvailability = noNetworkAvailability(),
-        validationRetryDelaysMs: List<Long> = listOf(30_000L, 120_000L, 600_000L)
+        validationRetryDelaysMs: List<Long> = listOf(30_000L, 120_000L, 600_000L),
+        dispatcher: CoroutineDispatcher = Dispatchers.Default,
+        maxValidationAttempts: Int = 1000
     ): AppStateManager {
         val apiClient = EmrgiApiClient(
             engine = engine,
@@ -145,13 +175,54 @@ class AppStateManagerTest {
             authRepository = authRepository,
             signedOutSignal = signedOutSignal,
             bearerValidationGate = BearerValidationGate(),
-            dispatcher = Dispatchers.Default,
+            dispatcher = dispatcher,
             scheduleDataSync = { ctx, settings ->
                 scheduledDataSyncContexts.add(ctx)
                 scheduledDataSyncSettings.add(settings)
             },
             networkAvailability = networkAvailability,
-            validationRetryDelaysMs = validationRetryDelaysMs
+            validationRetryDelaysMs = validationRetryDelaysMs,
+            maxValidationAttempts = maxValidationAttempts
+        )
+    }
+
+    /**
+     * Builds a [MockEngine] whose request dispatch runs on [dispatcher] rather than
+     * `Dispatchers.IO`, so a [TestScope.buildVirtualTimeAppStateManager] test can drive both the
+     * HTTP round trip and the backoff `delay()` calls deterministically via the same
+     * [kotlinx.coroutines.test.TestCoroutineScheduler] (EMBIT-A18 round 5 item 3; same technique
+     * as `EmrgiAppSettingsRepositoryTest`, card EMBIT-A21).
+     */
+    private fun virtualTimeEngine(
+        dispatcher: CoroutineDispatcher,
+        handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData
+    ): HttpClientEngine = MockEngine(
+        MockEngineConfig().apply {
+            addHandler(handler)
+            this.dispatcher = dispatcher
+        }
+    )
+
+    /**
+     * Like [buildAppStateManager], but binds both the manager's own dispatcher and the
+     * [MockEngine]'s request dispatch to this [TestScope]'s [TestScope.testScheduler] via the
+     * same [StandardTestDispatcher], so [advanceTimeBy]/[advanceUntilIdle]/[runCurrent] drive the
+     * whole retry sequence - no real-time `delay()`/`coVerify(timeout = ...)` needed (EMBIT-A18
+     * round 5 item 3).
+     */
+    private fun TestScope.buildVirtualTimeAppStateManager(
+        meHandler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
+        networkAvailability: NetworkAvailability = noNetworkAvailability(),
+        validationRetryDelaysMs: List<Long> = listOf(30_000L, 120_000L, 600_000L),
+        maxValidationAttempts: Int = 1000
+    ): AppStateManager {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        return buildAppStateManager(
+            engine = virtualTimeEngine(dispatcher, meHandler),
+            networkAvailability = networkAvailability,
+            validationRetryDelaysMs = validationRetryDelaysMs,
+            dispatcher = dispatcher,
+            maxValidationAttempts = maxValidationAttempts
         )
     }
 
@@ -487,63 +558,124 @@ class AppStateManagerTest {
     }
 
     // ------------------------------------------- Transient /me failure retries (round 4 item 1)
+    //
+    // These run on runTest virtual time with an injected StandardTestDispatcher shared by the
+    // manager and the MockEngine's own request dispatch (buildVirtualTimeAppStateManager), so
+    // the backoff delays are driven by advanceTimeBy/advanceUntilIdle/runCurrent rather than
+    // real-time delay()/coVerify(timeout = ...) (EMBIT-A18 round 5 item 3).
 
     @Test
-    fun `test a transient slash me failure retries validation and schedules sync once it succeeds`() = runBlocking {
-        var meRequestCount = 0
-        val meEngine = MockEngine {
-            meRequestCount += 1
-            if (meRequestCount == 1) {
-                respond(content = "", status = HttpStatusCode.ServiceUnavailable)
-            } else {
-                respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
-            }
+    fun `test a transient slash me failure retries validation and schedules sync once it succeeds`() =
+        runTest {
+            var meRequestCount = 0
+            val manager = buildVirtualTimeAppStateManager(
+                meHandler = {
+                    meRequestCount += 1
+                    if (meRequestCount == 1) {
+                        respond(content = "", status = HttpStatusCode.ServiceUnavailable)
+                    } else {
+                        respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+                    }
+                },
+                validationRetryDelaysMs = listOf(30_000L)
+            )
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+            manager.initialize()
+            tokenFlow.value = "stored-bearer"
+            advanceUntilIdle()
+
+            assertEquals(2, meRequestCount, "the first (failed) attempt and the retry that succeeded")
+            coVerify(exactly = 1) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
         }
-        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
-        // A short backoff (rather than the 30s production default) is enough on its own to
-        // prove the retry loop itself works; the connectivity-triggered early retry is covered
-        // by the next test.
-        val manager = buildAppStateManager(meEngine, validationRetryDelaysMs = listOf(20L))
-
-        manager.initialize()
-        tokenFlow.value = "stored-bearer"
-
-        coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
-        assertEquals(2, meRequestCount, "the first (failed) attempt and the retry that succeeded")
-    }
 
     @Test
-    fun `test connectivity returning retries validation immediately instead of waiting out the backoff`() = runBlocking {
+    fun `test connectivity returning retries validation immediately instead of waiting out the backoff`() = runTest {
         var meRequestCount = 0
-        val meEngine = MockEngine {
-            meRequestCount += 1
-            if (meRequestCount == 1) {
-                respond(content = "", status = HttpStatusCode.ServiceUnavailable)
-            } else {
-                respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
-            }
-        }
-        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
         val networkRestored = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
         val networkAvailability = object : NetworkAvailability {
             override val events: Flow<Unit> = networkRestored
         }
         // A long backoff proves the retry below is driven by the connectivity signal, not by
         // the delay elapsing on its own.
-        val manager = buildAppStateManager(meEngine, networkAvailability = networkAvailability, validationRetryDelaysMs = listOf(60_000L))
+        val manager = buildVirtualTimeAppStateManager(
+            meHandler = {
+                meRequestCount += 1
+                if (meRequestCount == 1) {
+                    respond(content = "", status = HttpStatusCode.ServiceUnavailable)
+                } else {
+                    respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+                }
+            },
+            networkAvailability = networkAvailability,
+            validationRetryDelaysMs = listOf(60_000L)
+        )
+        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
 
         manager.initialize()
         tokenFlow.value = "stored-bearer"
-        withTimeout(2000) { while (meRequestCount < 1) delay(5) }
+        // runCurrent(), not advanceUntilIdle(): the latter would also fast-forward straight
+        // through the 60s backoff itself, which is exactly what this test must not let happen
+        // before the connectivity signal below.
+        runCurrent()
+
+        assertEquals(1, meRequestCount)
         coVerify(exactly = 0) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
 
-        // Wait for validateBearerWithRetry() to actually be subscribed to networkRestored
-        // (rather than still awaiting the first /me response) before emitting, or - with no
-        // replay - the signal would be lost on a collector that subscribes afterwards.
-        withTimeout(2000) { while (networkRestored.subscriptionCount.value == 0) delay(5) }
         networkRestored.emit(Unit)
+        advanceUntilIdle()
 
-        coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
         assertEquals(2, meRequestCount)
+        coVerify(exactly = 1) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+    }
+
+    // ------------------------------------- Registration-time artifact / bounded retries (round 5 item 1)
+
+    @Test
+    fun `test an already-online fake does not shorten the backoff`() = runTest {
+        var meRequestCount = 0
+        val manager = buildVirtualTimeAppStateManager(
+            meHandler = {
+                meRequestCount += 1
+                respond(content = "", status = HttpStatusCode.ServiceUnavailable)
+            },
+            networkAvailability = ImmediatelyOnlineNetworkAvailability(),
+            validationRetryDelaysMs = listOf(30_000L, 30_000L, 30_000L)
+        )
+
+        manager.initialize()
+        tokenFlow.value = "stored-bearer"
+        runCurrent()
+        assertEquals(1, meRequestCount)
+
+        advanceTimeBy(29_999)
+        runCurrent()
+        assertEquals(1, meRequestCount, "the registration-time artifact must not shorten the 30s backoff")
+
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, meRequestCount)
+    }
+
+    @Test
+    fun `test bearer validation gives up after maxValidationAttempts instead of retrying forever`() = runTest {
+        var meRequestCount = 0
+        val manager = buildVirtualTimeAppStateManager(
+            meHandler = {
+                meRequestCount += 1
+                respond(content = "", status = HttpStatusCode.ServiceUnavailable)
+            },
+            validationRetryDelaysMs = listOf(10L),
+            maxValidationAttempts = 3
+        )
+
+        manager.initialize()
+        tokenFlow.value = "stored-bearer"
+        // Hangs if the retry loop were an uncapped while(true) instead of bounded by
+        // maxValidationAttempts, since every attempt here fails.
+        advanceUntilIdle()
+
+        assertEquals(3, meRequestCount, "must stop retrying once maxValidationAttempts is exhausted")
+        coVerify(exactly = 0) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
     }
 }

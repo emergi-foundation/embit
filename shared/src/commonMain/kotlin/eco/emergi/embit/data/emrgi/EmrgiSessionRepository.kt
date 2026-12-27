@@ -57,6 +57,16 @@ internal data class MeResponse(val id: String? = null)
  *    resolves it one way or the other. This is also why `AppStateManager`'s automatic sync
  *    must gate its very first run per process on this step succeeding: a revoked/expired
  *    bearer must never be trusted enough to upload readings before step 2 has rejected it.
+ *
+ * [restoreSession] alone cannot tell step 3's two "no bearer to restore" cases apart: a bearer
+ * that never existed and one step 2 just rejected both surface as [AuthState.Unauthenticated].
+ * That distinction matters to `AuthViewModel`: a 401 triggers an async Firebase sign-out
+ * elsewhere, and Firebase may still report the same uid as authenticated for a moment
+ * afterward, which must not mint a fresh bearer out from under that sign-out in flight; a
+ * Firebase user with no bearer at all, though, genuinely needs its very first exchange to run.
+ * [restoreSessionOutcome] exposes that distinction via [RestoreOutcome] for callers that need it
+ * (EMBIT-A18 round 5 item 2); [restoreSession] itself is a thin projection of it, kept for
+ * callers (`AppStateManager`) that only care about the resulting [AuthState].
  */
 class EmrgiSessionRepository(
     private val apiClient: EmrgiApiClient,
@@ -90,17 +100,48 @@ class EmrgiSessionRepository(
      * (clears the token, fires `SignedOutSignal`); this just reports the resulting state. Any
      * other failure (e.g. a network error) returns null so the caller leaves its current
      * (not-yet-determined) state alone instead of guessing that the user signed out.
+     *
+     * A thin projection of [restoreSessionOutcome] onto [AuthState] for callers that don't need
+     * to tell "no bearer" and "bearer rejected" apart - both surface here as
+     * [AuthState.Unauthenticated].
      */
-    suspend fun restoreSession(): AuthState? {
-        if (tokenStore.getToken() == null) return AuthState.Unauthenticated
+    suspend fun restoreSession(): AuthState? = when (restoreSessionOutcome()) {
+        RestoreOutcome.NoBearer, RestoreOutcome.Rejected -> AuthState.Unauthenticated
+        RestoreOutcome.Validated -> AuthState.SignedIn
+        RestoreOutcome.TransientFailure -> null
+    }
+
+    /**
+     * Same validation as [restoreSession], as a [RestoreOutcome] that distinguishes "no bearer
+     * was ever stored" ([RestoreOutcome.NoBearer]) from "a stored bearer was rejected outright"
+     * ([RestoreOutcome.Rejected]) - both map to [AuthState.Unauthenticated] in [restoreSession],
+     * but `AuthViewModel` needs the distinction (EMBIT-A18 round 5 item 2; see this class's KDoc).
+     */
+    suspend fun restoreSessionOutcome(): RestoreOutcome {
+        if (tokenStore.getToken() == null) return RestoreOutcome.NoBearer
         return when (val result = apiClient.get<MeResponse>("/api/v1/me")) {
-            is EmrgiResult.Success -> AuthState.SignedIn
+            is EmrgiResult.Success -> RestoreOutcome.Validated
             is EmrgiResult.Failure -> if (result.error is EmrgiApiError.Unauthorized) {
-                AuthState.Unauthenticated
+                RestoreOutcome.Rejected
             } else {
-                null
+                RestoreOutcome.TransientFailure
             }
         }
+    }
+
+    /** See [restoreSessionOutcome]. */
+    sealed class RestoreOutcome {
+        /** No bearer was stored at all; `GET /api/v1/me` was never called. */
+        data object NoBearer : RestoreOutcome()
+
+        /** The stored bearer was confirmed valid by `GET /api/v1/me`. */
+        data object Validated : RestoreOutcome()
+
+        /** The stored bearer was rejected (401) and has already been cleared. */
+        data object Rejected : RestoreOutcome()
+
+        /** A network error or non-401 failure; the stored bearer was left untouched. */
+        data object TransientFailure : RestoreOutcome()
     }
 
     /**

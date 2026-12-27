@@ -512,6 +512,29 @@ class AuthViewModelTest {
     }
 
     @Test
+    fun aPersistedFirebaseUserWithNoStoredBearerIsExchangedExactlyOnce() = runTest {
+        // restoreSessionOutcome() returns NoBearer here (empty TokenStore), as opposed to
+        // Rejected (a 401): exchangedForUid must stay unset in that case, or the Authenticated
+        // emission just below would wrongly be treated as already exchanged and skip the
+        // member's very first exchange entirely (EMBIT-A18 round 5 item 2).
+        val testUser = createTestUser()
+        fakeAuthRepository.emitAuthState(AuthState.Authenticated(testUser))
+        fakeAuthRepository.setCurrentUser(testUser)
+        var exchangeCount = 0
+        val engine = MockEngine { request ->
+            if (request.url.encodedPath == "/auth/firebase/exchange") exchangeCount += 1
+            respond(content = """{"token":"session-abc"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+        }
+
+        val viewModel = createViewModel(engine)
+        viewModel.authState.first { it == AuthState.SignedIn }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(1, exchangeCount, "a persisted Firebase user with no stored bearer must be exchanged exactly once")
+        assertEquals("session-abc", tokenStore.getToken())
+    }
+
+    @Test
     fun aStoredValidBearerKeepsSignedInStateWhenFirebaseReportsNoUser() = runTest {
         // The very first Unauthenticated emission from Firebase's own auth state (modeled here
         // by moving the fake straight to Unauthenticated before construction, so it is the
