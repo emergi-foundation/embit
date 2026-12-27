@@ -246,6 +246,11 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation("org.robolectric:robolectric:4.11.1")
     testImplementation(libs.androidx.work.testing)
+    // AppStateManagerTest drives a real EmrgiSessionRepository/EmrgiApiClient against a
+    // MockEngine (EMBIT-A18) rather than mocking those final shared-module classes.
+    testImplementation(libs.ktor.client.core)
+    testImplementation(libs.ktor.client.mock)
+    testImplementation(libs.kotlinx.serialization.json)
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.espresso)
     androidTestImplementation(libs.androidx.compose.ui.test)

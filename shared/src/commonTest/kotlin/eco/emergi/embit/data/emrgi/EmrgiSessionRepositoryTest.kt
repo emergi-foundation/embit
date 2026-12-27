@@ -190,6 +190,52 @@ class EmrgiSessionRepositoryTest {
         }
 
     @Test
+    fun `restoreSession with a 503 from GET slash me keeps the bearer and returns null`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val engine = MockEngine { respond(content = "", status = HttpStatusCode.ServiceUnavailable) }
+            val tokenStore = FakeTokenStore(initialToken = "stored-bearer")
+            val (repo, _) = buildRepo(engine, tokenStore)
+
+            assertNull(repo.restoreSession(), "a transient failure must not be reported as an authoritative outcome")
+            assertEquals("stored-bearer", tokenStore.getToken(), "a transient failure must never clear the bearer")
+        }
+
+    @Test
+    fun `restoreSession with a network error keeps the bearer and returns null`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val engine = MockEngine { throw RuntimeException("connection reset") }
+            val tokenStore = FakeTokenStore(initialToken = "stored-bearer")
+            val (repo, _) = buildRepo(engine, tokenStore)
+
+            assertNull(repo.restoreSession())
+            assertEquals("stored-bearer", tokenStore.getToken())
+        }
+
+    @Test
+    fun `restoreSessionOutcome distinguishes no stored bearer from a rejected one`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val noBearerEngine = MockEngine { fail("no HTTP request should be made when there is no stored bearer") }
+            val (noBearerRepo, _) = buildRepo(noBearerEngine)
+            assertEquals(EmrgiSessionRepository.RestoreOutcome.NoBearer, noBearerRepo.restoreSessionOutcome())
+
+            val rejectedEngine = MockEngine { respond(content = "", status = HttpStatusCode.Unauthorized) }
+            val tokenStore = FakeTokenStore(initialToken = "stale-bearer")
+            val (rejectedRepo, _) = buildRepo(rejectedEngine, tokenStore)
+            assertEquals(EmrgiSessionRepository.RestoreOutcome.Rejected, rejectedRepo.restoreSessionOutcome())
+        }
+
+    @Test
+    fun `restoreSessionOutcome reports Validated and TransientFailure`() = runTest(UnconfinedTestDispatcher()) {
+        val okEngine = MockEngine { respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders) }
+        val (okRepo, _) = buildRepo(okEngine, FakeTokenStore(initialToken = "stored-bearer"))
+        assertEquals(EmrgiSessionRepository.RestoreOutcome.Validated, okRepo.restoreSessionOutcome())
+
+        val errorEngine = MockEngine { respond(content = "", status = HttpStatusCode.ServiceUnavailable) }
+        val (errorRepo, _) = buildRepo(errorEngine, FakeTokenStore(initialToken = "stored-bearer"))
+        assertEquals(EmrgiSessionRepository.RestoreOutcome.TransientFailure, errorRepo.restoreSessionOutcome())
+    }
+
+    @Test
     fun `clearSession clears the stored bearer without making an HTTP request`() = runTest(UnconfinedTestDispatcher()) {
         val engine = MockEngine { fail("clearSession must never make an HTTP request") }
         val tokenStore = FakeTokenStore(initialToken = "session-abc")

@@ -42,6 +42,17 @@ sealed class AuthState {
     data object SignedIn : AuthState()
 
     /**
+     * A bearer was already stored from a previous session, but the startup check against
+     * `GET /api/v1/me` ([eco.emergi.embit.data.emrgi.EmrgiSessionRepository.restoreSession])
+     * could not confirm it (a network error or a 5xx, not a 401 - that maps to
+     * [Unauthenticated] instead). The bearer is kept rather than discarded or re-exchanged;
+     * this is a "probably still signed in" state until a later check succeeds or fails
+     * outright (EMBIT-A18).
+     */
+    @Serializable
+    data object SignedInUnverified : AuthState()
+
+    /**
      * Firebase authenticated the user, but they are not an emrgi member yet. The app stays
      * local-only and offers [joinUrl] (https://www.emrgi.coop/join).
      */
