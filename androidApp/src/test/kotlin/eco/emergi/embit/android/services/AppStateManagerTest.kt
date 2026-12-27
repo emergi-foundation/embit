@@ -1,6 +1,8 @@
 package eco.emergi.embit.android.services
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import eco.emergi.embit.data.emrgi.BearerValidationGate
 import eco.emergi.embit.data.emrgi.EmrgiApiClient
 import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
@@ -97,6 +99,18 @@ class AppStateManagerTest {
     private lateinit var appStateManager: AppStateManager
     private val scheduledDataSyncContexts = mutableListOf<Context>()
     private val scheduledDataSyncSettings = mutableListOf<SyncSettings>()
+    // Every AppStateManager built by buildAppStateManager() below, so teardown() can shut each
+    // one down: AppStateManager.initialize() starts coroutines that, left running past the end
+    // of a test method, can go on to touch a mock a later test has since reconfigured or
+    // cleared via clearAllMocks(), intermittently failing an unrelated, later test (EMBIT-A18
+    // round 6 item 1). Tracked separately by dispatcher kind: a real-dispatcher manager's
+    // cancellation must be awaited (shutdownAndJoin) to actually close that race, which is safe
+    // to do since it resumes promptly; a virtual-time manager's cancellation must NOT be
+    // awaited, since nothing will ever drive its since-finished runTest's own testScheduler
+    // again to let that resumption run - but it is also harmless to leave merely requested
+    // (shutdown), since that same dead scheduler can never touch a mock either way.
+    private val createdRealManagers = mutableListOf<AppStateManager>()
+    private val createdVirtualManagers = mutableListOf<AppStateManager>()
 
     @Before
     fun setup() {
@@ -117,6 +131,8 @@ class AppStateManagerTest {
         signedOutSignal = DefaultSignedOutSignal()
         scheduledDataSyncContexts.clear()
         scheduledDataSyncSettings.clear()
+        createdRealManagers.clear()
+        createdVirtualManagers.clear()
         coEvery { getSyncSettingsUseCase() } returns Result.success(SyncSettings())
         // Mirrors the one-shot stub above by default, so a test that doesn't care about the
         // observe()-driven reschedule (round 10 item 3) never sees an extra scheduleDataSync call.
@@ -127,7 +143,14 @@ class AppStateManagerTest {
     }
 
     @After
-    fun teardown() {
+    fun teardown() = runBlocking {
+        // Shut down every manager this test built before clearing mocks, so none of their
+        // background coroutines can go on to observe a mock a later test has since
+        // reconfigured or cleared. Real-dispatcher managers are actually awaited (see
+        // createdRealManagers' declaration for why that's both necessary and safe); virtual-time
+        // ones are merely cancelled (awaiting them could hang forever).
+        createdRealManagers.forEach { it.shutdownAndJoin() }
+        createdVirtualManagers.forEach { it.shutdown() }
         clearAllMocks()
     }
 
@@ -183,7 +206,9 @@ class AppStateManagerTest {
             networkAvailability = networkAvailability,
             validationRetryDelaysMs = validationRetryDelaysMs,
             maxValidationAttempts = maxValidationAttempts
-        )
+        ).also {
+            if (dispatcher === Dispatchers.Default) createdRealManagers.add(it) else createdVirtualManagers.add(it)
+        }
     }
 
     /**
@@ -656,6 +681,60 @@ class AppStateManagerTest {
         runCurrent()
         assertEquals(2, meRequestCount)
     }
+
+    // --------------------------------------- Real AndroidNetworkAvailability wiring (round 6 item 1)
+
+    /**
+     * Regression test for the round 6 item 1 bug: with the real [AndroidNetworkAvailability]
+     * wired in (rather than the hand-written fakes above), a connectivity transition that was
+     * never preceded by an `onLost` - exactly what a cold start that begins offline sees - must
+     * still wake up [AppStateManager.validateBearerWithRetry] immediately rather than being
+     * swallowed by a `hasBeenUnavailable` gate that never got armed.
+     */
+    @Test
+    fun `test connectivity returning with no prior onLost still wakes validation before the backoff elapses`() =
+        runTest {
+            var meRequestCount = 0
+            val callbackSlot = slot<ConnectivityManager.NetworkCallback>()
+            val connectivityManager = mockk<ConnectivityManager> {
+                every { registerDefaultNetworkCallback(capture(callbackSlot)) } just Runs
+            }
+            val networkContext = mockk<Context> {
+                every { getSystemService(Context.CONNECTIVITY_SERVICE) } returns connectivityManager
+            }
+            val manager = buildVirtualTimeAppStateManager(
+                meHandler = {
+                    meRequestCount += 1
+                    if (meRequestCount == 1) {
+                        respond(content = "", status = HttpStatusCode.ServiceUnavailable)
+                    } else {
+                        respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+                    }
+                },
+                networkAvailability = AndroidNetworkAvailability(networkContext),
+                validationRetryDelaysMs = listOf(30_000L)
+            )
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+            manager.initialize()
+            tokenFlow.value = "stored-bearer"
+            runCurrent()
+            assertEquals(1, meRequestCount, "the first attempt fails and starts the 30s backoff")
+
+            advanceTimeBy(5_000)
+            runCurrent()
+            // Connectivity returns at ~5s virtual time; this device never saw onLost (it may
+            // never have had a network to lose while offline at cold start).
+            callbackSlot.captured.onAvailable(mockk<Network>())
+            advanceUntilIdle()
+
+            assertEquals(
+                2,
+                meRequestCount,
+                "connectivity returning without a prior onLost must still wake validation immediately, not at the 30s backoff"
+            )
+            coVerify(exactly = 1) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+        }
 
     @Test
     fun `test bearer validation gives up after maxValidationAttempts instead of retrying forever`() = runTest {

@@ -17,6 +17,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
@@ -82,7 +84,8 @@ class AppStateManager(
     private val validationRetryDelaysMs: List<Long> = listOf(30_000L, 120_000L, 600_000L),
     private val maxValidationAttempts: Int = 1000
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val job = SupervisorJob()
+    private val scope = CoroutineScope(job + dispatcher)
     private val TAG = "AppStateManager"
 
     private var hasInitializedSync = false
@@ -249,5 +252,36 @@ class AppStateManager(
             conflictStrategy = ImportBatteryDataUseCase.ConflictStrategy.KEEP_NEWER,
             syncDirection = BidirectionalSyncUseCase.SyncDirection.BOTH
         )
+    }
+
+    /**
+     * Cancels every coroutine started by [initialize] (the token/signed-out observers and any
+     * in-flight [validateBearerWithRetry] retry loop) without waiting for them to actually stop.
+     * The running app never calls this itself - it lives for the process - but a test that
+     * builds more than one [AppStateManager] must, since [scope] otherwise keeps running past
+     * the end of that test method. Safe to call on a manager built on a virtual-time
+     * [kotlinx.coroutines.test.StandardTestDispatcher] bound to a since-finished
+     * [kotlinx.coroutines.test.runTest]'s own `testScheduler`, where nothing will ever drive
+     * that scheduler again regardless - see [shutdownAndJoin] for the real-dispatcher case,
+     * where joining the cancellation (rather than merely requesting it) matters.
+     */
+    fun shutdown() {
+        job.cancel()
+    }
+
+    /**
+     * Like [shutdown], but suspends until the cancellation has actually completed. Only call
+     * this for a manager built on a real dispatcher (e.g. the default [Dispatchers.IO]): on
+     * one of those, a coroutine resumes its cancellation promptly, so joining is fast and
+     * closes the race a plain [shutdown] leaves open - the delay between requesting the
+     * cancellation and it actually taking effect, during which this manager's background work
+     * can still observe a mock a next test's `@Before` is mid-reconfiguring, or `clearAllMocks()`
+     * is mid-clearing (EMBIT-A18 round 6 item 1). Must NOT be called for a manager built on a
+     * virtual-time dispatcher bound to a since-finished `runTest`'s own scheduler: nothing will
+     * ever drive that scheduler again, so the cancellation's resumption can never actually run
+     * and this would suspend forever.
+     */
+    suspend fun shutdownAndJoin() {
+        job.cancelAndJoin()
     }
 }
