@@ -119,6 +119,8 @@ class ImportBatteryDataUseCaseTest {
         assertTrue(recovered is ImportBatteryDataUseCase.ImportResult.Success)
         assertEquals(2, (recovered as ImportBatteryDataUseCase.ImportResult.Success).imported)
         assertEquals(3, fakeBatteryRepository.getAll().size)
-        assertEquals("cursor-b", syncStateStore.get("restore_cursor"))
+        // The backlog is now exhausted (next_since null on page "c"): the cursor is cleared
+        // rather than left at "cursor-b", so a later restore starts over from startTimestamp.
+        assertEquals(null, syncStateStore.get("restore_cursor"))
     }
 }
