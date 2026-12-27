@@ -46,6 +46,7 @@ object AppModule {
         val authRepository: IAuthRepository by inject(IAuthRepository::class.java)
         val signedOutSignal: SignedOutSignal by inject(SignedOutSignal::class.java)
         val bearerValidationGate: BearerValidationGate by inject(BearerValidationGate::class.java)
+        val crashReporter: ICrashReporter by inject(ICrashReporter::class.java)
 
         return AppStateManager(
             context = context,
@@ -56,7 +57,8 @@ object AppModule {
             sessionRepository = sessionRepository,
             authRepository = authRepository,
             signedOutSignal = signedOutSignal,
-            bearerValidationGate = bearerValidationGate
+            bearerValidationGate = bearerValidationGate,
+            crashReporter = crashReporter
         )
     }
 

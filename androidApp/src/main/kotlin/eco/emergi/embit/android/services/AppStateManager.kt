@@ -8,6 +8,7 @@ import eco.emergi.embit.domain.models.AuthState
 import eco.emergi.embit.domain.models.SyncSettings
 import eco.emergi.embit.domain.repositories.IAppSettingsRepository
 import eco.emergi.embit.domain.repositories.IAuthRepository
+import eco.emergi.embit.domain.repositories.ICrashReporter
 import eco.emergi.embit.domain.usecases.sync.BidirectionalSyncUseCase
 import eco.emergi.embit.domain.usecases.sync.GetSyncSettingsUseCase
 import eco.emergi.embit.domain.usecases.sync.ImportBatteryDataUseCase
@@ -15,6 +16,7 @@ import eco.emergi.embit.platform.SignedOutSignal
 import eco.emergi.embit.platform.TokenStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -24,7 +26,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.yield
 
 /**
  * Manages app-level state transitions driven by the emrgi session.
@@ -80,9 +81,10 @@ class AppStateManager(
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val scheduleDataSync: (Context, SyncSettings) -> Unit =
         { ctx, settings -> DataSyncScheduler.schedulePeriodicSync(ctx, settings) },
-    private val networkAvailability: NetworkAvailability = AndroidNetworkAvailability(context),
+    crashReporter: ICrashReporter? = null,
+    private val networkAvailability: NetworkAvailability = AndroidNetworkAvailability(context, crashReporter),
     private val validationRetryDelaysMs: List<Long> = listOf(30_000L, 120_000L, 600_000L),
-    private val maxValidationAttempts: Int = 1000
+    private val maxValidationAttempts: Int = 50
 ) {
     private val job = SupervisorJob()
     private val scope = CoroutineScope(job + dispatcher)
@@ -163,11 +165,22 @@ class AppStateManager(
      * subscription starts is drained and discarded immediately, since it can only be a
      * subscription-time artifact (see the class KDoc) rather than a transition that happened
      * *during* a wait - only events received after that point can shortcut a backoff delay.
+     *
+     * That subscription is started with [CoroutineStart.UNDISPATCHED] rather than the default
+     * [CoroutineStart.DEFAULT] (EMBIT-A22): `launch` only guarantees the new coroutine has
+     * started running, not that it has actually reached `collect`'s internal subscription step,
+     * by the time it returns control to this function - on a multi-threaded dispatcher the two
+     * can be reordered, so a plain `yield()` here was not a reliable way to wait for that
+     * subscription to exist before draining it below. `UNDISPATCHED` runs the new coroutine
+     * synchronously, on this same thread, up to its first suspension point, which for
+     * `collect`'s subscribe-then-await-next-value loop is always *after* it has subscribed -
+     * so by the time `launch` returns, the subscription above is guaranteed to exist.
      */
     private suspend fun validateBearerWithRetry(): Boolean = coroutineScope {
         val wakeups = Channel<Unit>(Channel.CONFLATED)
-        val wakeupCollector = launch { networkAvailability.events.collect { wakeups.trySend(Unit) } }
-        yield()
+        val wakeupCollector = launch(start = CoroutineStart.UNDISPATCHED) {
+            networkAvailability.events.collect { wakeups.trySend(Unit) }
+        }
         wakeups.tryReceive()
 
         try {
