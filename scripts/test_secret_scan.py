@@ -64,6 +64,9 @@ class LeavesAlone(unittest.TestCase):
             "KEYSTORE_PASSWORD: android",
             'storePassword = keystoreProperties["storePassword"] as String',
             "- [ ] **Email/Password Fallback:**",
+            "val apiKey = config.wattTimeApiKey?.takeIf { it.isNotBlank() }",
+            "apiKey = BuildConfig.WATTTIME_API_KEY,",
+            'password = props.getProperty("storePassword")',
             "Enable **Email/Password** sign-in method",
         ]:
             self.assertEqual(rules(line), [], line)
