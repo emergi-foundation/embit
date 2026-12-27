@@ -64,12 +64,25 @@ PEM_BEGIN = re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVAT
 KEY_BODY = re.compile(r"[A-Za-z0-9+/=]{40,}")
 
 
-def _is_secret_value(v: str) -> bool:
+def _is_secret_value(v: str, quoted: bool = False) -> bool:
     v = v.strip().rstrip(".")
-    if len(v) < MIN_LEN or PLACEHOLDER.match(v) or CODE_REF.match(v):
+    if len(v) < MIN_LEN or PLACEHOLDER.match(v):
+        return False
+    # A code reference (config.apiKey, props.getProperty("x")) is only ever an
+    # UNQUOTED expression; a quoted value shaped like one ("release2026.signing")
+    # is still a literal and must be reported (review finding, 2026-12-26).
+    if not quoted and CODE_REF.match(v):
         return False
     # A bare identifier with no digit or symbol is far more often a name than a password.
     return bool(re.search(r"[0-9!@#%^&*+=?~]", v))
+
+
+def _quoted(m: "re.Match[str]") -> bool:
+    """Did an opening quote immediately precede the captured value? (ASSIGN/FLAG stop
+    at the value's end, so the closing quote is not part of the match.)"""
+    whole, v = m.group(0), m.group("v")
+    i = whole.rfind(v)
+    return i > 0 and whole[i - 1] in "\"'"
 
 
 def scan_text(text: str) -> list[tuple[int, str]]:
@@ -96,7 +109,7 @@ def scan_text(text: str) -> list[tuple[int, str]]:
             found.append((n, "literal value under a password/secret heading"))
             continue
         for m in list(ASSIGN.finditer(line)) + list(FLAG.finditer(line)):
-            if _is_secret_value(m.group("v")):
+            if _is_secret_value(m.group("v"), quoted=_quoted(m)):
                 found.append((n, "literal password/secret assignment"))
                 break
     return found
