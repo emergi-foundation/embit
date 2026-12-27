@@ -1,6 +1,7 @@
 package eco.emergi.embit.android.services
 
 import android.content.Context
+import eco.emergi.embit.data.emrgi.BearerValidationGate
 import eco.emergi.embit.data.emrgi.EmrgiApiClient
 import eco.emergi.embit.data.emrgi.EmrgiSessionRepository
 import eco.emergi.embit.domain.models.SyncInterval
@@ -25,6 +26,8 @@ import io.mockk.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -116,7 +119,16 @@ class AppStateManagerTest {
         respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
     }
 
-    private fun buildAppStateManager(engine: HttpClientEngine): AppStateManager {
+    /** Never emits, so tests that don't care about the connectivity-triggered retry can ignore it. */
+    private fun noNetworkAvailability(): NetworkAvailability = object : NetworkAvailability {
+        override val events: Flow<Unit> = MutableSharedFlow()
+    }
+
+    private fun buildAppStateManager(
+        engine: HttpClientEngine,
+        networkAvailability: NetworkAvailability = noNetworkAvailability(),
+        validationRetryDelaysMs: List<Long> = listOf(30_000L, 120_000L, 600_000L)
+    ): AppStateManager {
         val apiClient = EmrgiApiClient(
             engine = engine,
             apiConfig = ApiConfig(baseUrl = "https://example.test"),
@@ -132,11 +144,14 @@ class AppStateManagerTest {
             sessionRepository = EmrgiSessionRepository(apiClient, tokenStore),
             authRepository = authRepository,
             signedOutSignal = signedOutSignal,
+            bearerValidationGate = BearerValidationGate(),
             dispatcher = Dispatchers.Default,
             scheduleDataSync = { ctx, settings ->
                 scheduledDataSyncContexts.add(ctx)
                 scheduledDataSyncSettings.add(settings)
-            }
+            },
+            networkAvailability = networkAvailability,
+            validationRetryDelaysMs = validationRetryDelaysMs
         )
     }
 
@@ -469,5 +484,66 @@ class AppStateManagerTest {
         coVerify(exactly = 2, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
 
         assertEquals(1, meRequestCount, "the stored bearer is validated via GET /api/v1/me only once per process")
+    }
+
+    // ------------------------------------------- Transient /me failure retries (round 4 item 1)
+
+    @Test
+    fun `test a transient slash me failure retries validation and schedules sync once it succeeds`() = runBlocking {
+        var meRequestCount = 0
+        val meEngine = MockEngine {
+            meRequestCount += 1
+            if (meRequestCount == 1) {
+                respond(content = "", status = HttpStatusCode.ServiceUnavailable)
+            } else {
+                respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+            }
+        }
+        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+        // A short backoff (rather than the 30s production default) is enough on its own to
+        // prove the retry loop itself works; the connectivity-triggered early retry is covered
+        // by the next test.
+        val manager = buildAppStateManager(meEngine, validationRetryDelaysMs = listOf(20L))
+
+        manager.initialize()
+        tokenFlow.value = "stored-bearer"
+
+        coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+        assertEquals(2, meRequestCount, "the first (failed) attempt and the retry that succeeded")
+    }
+
+    @Test
+    fun `test connectivity returning retries validation immediately instead of waiting out the backoff`() = runBlocking {
+        var meRequestCount = 0
+        val meEngine = MockEngine {
+            meRequestCount += 1
+            if (meRequestCount == 1) {
+                respond(content = "", status = HttpStatusCode.ServiceUnavailable)
+            } else {
+                respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+            }
+        }
+        coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+        val networkRestored = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val networkAvailability = object : NetworkAvailability {
+            override val events: Flow<Unit> = networkRestored
+        }
+        // A long backoff proves the retry below is driven by the connectivity signal, not by
+        // the delay elapsing on its own.
+        val manager = buildAppStateManager(meEngine, networkAvailability = networkAvailability, validationRetryDelaysMs = listOf(60_000L))
+
+        manager.initialize()
+        tokenFlow.value = "stored-bearer"
+        withTimeout(2000) { while (meRequestCount < 1) delay(5) }
+        coVerify(exactly = 0) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+
+        // Wait for validateBearerWithRetry() to actually be subscribed to networkRestored
+        // (rather than still awaiting the first /me response) before emitting, or - with no
+        // replay - the signal would be lost on a collector that subscribes afterwards.
+        withTimeout(2000) { while (networkRestored.subscriptionCount.value == 0) delay(5) }
+        networkRestored.emit(Unit)
+
+        coVerify(exactly = 1, timeout = 2000) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+        assertEquals(2, meRequestCount)
     }
 }

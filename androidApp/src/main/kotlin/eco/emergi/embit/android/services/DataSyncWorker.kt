@@ -8,6 +8,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import eco.emergi.embit.data.emrgi.BearerValidationGate
 import eco.emergi.embit.data.emrgi.EmrgiAnalytics
 import eco.emergi.embit.domain.repositories.IAuthRepository
 import eco.emergi.embit.domain.repositories.ICrashReporter
@@ -33,7 +34,8 @@ class DataSyncWorker @AssistedInject constructor(
     private val getSyncSettingsUseCase: GetSyncSettingsUseCase,
     private val authRepository: IAuthRepository,
     private val emrgiAnalytics: EmrgiAnalytics,
-    private val crashReporter: ICrashReporter
+    private val crashReporter: ICrashReporter,
+    private val bearerValidationGate: BearerValidationGate
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
@@ -42,6 +44,13 @@ class DataSyncWorker @AssistedInject constructor(
             if (!authRepository.isSignedIn()) {
                 crashReporter.log("Sync skipped: User not authenticated")
                 return Result.success() // Skip sync if not signed in
+            }
+
+            // Share the same validation gate as AppStateManager: never upload readings against
+            // a bearer GET /api/v1/me hasn't confirmed yet this process (EMBIT-A18 round 4 item 2).
+            if (!bearerValidationGate.validated.value) {
+                crashReporter.log("Sync skipped: bearer not yet validated via GET /api/v1/me this process")
+                return Result.retry()
             }
 
             // Get sync settings

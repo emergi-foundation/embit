@@ -71,6 +71,13 @@ class AuthViewModel(
     // guard rather than duplicating "did we already exchange" bookkeeping.
     private var exchangedForUid: String? = null
 
+    // Round 4 item 4: the first emission from observeFirebaseAuthState() may be a default
+    // Unauthenticated (Firebase's own cached user hasn't loaded yet) rather than an actual
+    // sign-out; that must not stomp a bearer session restoreSessionThenObserveFirebase() just
+    // confirmed or provisionally kept. Only the *first* such emission is suppressed - any later
+    // one (a real sign-out, including the one AppStateManager triggers on a 401) still applies.
+    private var hasObservedFirebaseAuthState = false
+
     init {
         viewModelScope.launch { restoreSessionThenObserveFirebase() }
     }
@@ -83,21 +90,21 @@ class AuthViewModel(
      * bearer on a 401 (mapped to [AuthState.Unauthenticated]); a network error or 5xx leaves
      * the bearer in place and returns `null`, surfaced here as [AuthState.SignedInUnverified]
      * rather than falling through to re-exchange the persisted Firebase user below (EMBIT-A18).
-     * Either way, [exchangedForUid] is set from the current Firebase user so the (likely still
-     * Authenticated) user observed right afterwards isn't redundantly re-exchanged.
+     * Either way - including the 401 branch below - [exchangedForUid] is set from the current
+     * Firebase user so the (likely still Authenticated) user observed right afterwards isn't
+     * redundantly re-exchanged: a 401 clears the bearer and triggers `AppStateManager`'s
+     * `IAuthRepository.signOut()` asynchronously, so Firebase may still report this uid as
+     * Authenticated for a moment after [restoreSession] already rejected its bearer, and that
+     * window must not mint a fresh bearer out from under the sign-out in flight
+     * (EMBIT-A18 round 4 item 3).
      */
     private suspend fun restoreSessionThenObserveFirebase() {
         when (val restored = sessionRepository.restoreSession()) {
-            AuthState.SignedIn -> {
-                _authState.value = AuthState.SignedIn
-                authRepository.getCurrentUser()?.let { exchangedForUid = it.uid }
-            }
-            null -> {
-                _authState.value = AuthState.SignedInUnverified
-                authRepository.getCurrentUser()?.let { exchangedForUid = it.uid }
-            }
+            AuthState.SignedIn -> _authState.value = AuthState.SignedIn
+            null -> _authState.value = AuthState.SignedInUnverified
             else -> _authState.value = restored
         }
+        authRepository.getCurrentUser()?.let { exchangedForUid = it.uid }
         observeFirebaseAuthState()
     }
 
@@ -111,20 +118,37 @@ class AuthViewModel(
      * (EMBIT-A18), not just this ViewModel's own [signOut]. [completeFirebaseSignIn]'s
      * `exchangedForUid` guard makes the Authenticated branch safe to call unconditionally here
      * even when an explicit flow already triggered it itself.
+     *
+     * The very first Unauthenticated emission is treated specially (EMBIT-A18 round 4 item 4):
+     * if [restoreSessionThenObserveFirebase] already settled [authState] on a validated or
+     * provisionally-kept bearer session (SignedIn / SignedInUnverified), that first emission is
+     * just Firebase's own cached user not having loaded yet, not a real sign-out, and must not
+     * stomp the restored session. Any later Unauthenticated emission - including the one
+     * `AppStateManager`'s 401 handler ultimately produces - still signs this ViewModel out.
      */
     private fun observeFirebaseAuthState() {
         viewModelScope.launch {
             observeAuthStateUseCase().collect { state ->
+                // "First emission" is the first value this flow produces at all (e.g. a fake
+                // test repository's initial AuthState.Loading counts too), not merely the first
+                // Authenticated/Unauthenticated one - otherwise a real sign-out arriving after
+                // only a Loading emission would be wrongly treated as the suppressible first one.
+                val isFirstEmission = !hasObservedFirebaseAuthState
+                hasObservedFirebaseAuthState = true
                 when (state) {
                     is AuthState.Authenticated -> {
                         _currentUser.value = state.user
                         completeFirebaseSignIn(state.user)
                     }
                     AuthState.Unauthenticated -> {
-                        exchangedForUid = null
-                        _authMethodUsed.value = null
-                        _authState.value = AuthState.Unauthenticated
-                        _currentUser.value = null
+                        val suppressInitialEmission = isFirstEmission &&
+                            (_authState.value == AuthState.SignedIn || _authState.value == AuthState.SignedInUnverified)
+                        if (!suppressInitialEmission) {
+                            exchangedForUid = null
+                            _authMethodUsed.value = null
+                            _authState.value = AuthState.Unauthenticated
+                            _currentUser.value = null
+                        }
                     }
                     else -> {}
                 }

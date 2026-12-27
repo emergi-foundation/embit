@@ -1,5 +1,6 @@
 package eco.emergi.embit.di
 
+import eco.emergi.embit.data.emrgi.BearerValidationGate
 import eco.emergi.embit.data.emrgi.EmrgiAnalytics
 import eco.emergi.embit.data.emrgi.EmrgiApiClient
 import eco.emergi.embit.data.emrgi.EmrgiFeatureFlags
@@ -74,6 +75,10 @@ val sharedModule = module {
             apiClient = get(),
             tokenStore = get()
         )
+    }
+
+    single {
+        BearerValidationGate()
     }
 
     single {

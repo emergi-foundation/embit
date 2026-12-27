@@ -488,6 +488,52 @@ class AuthViewModelTest {
     }
 
     @Test
+    fun restoreSession401WithStillActiveFirebaseUserDoesNotTriggerANewExchange() = runTest {
+        // A 401 on restoreSession() clears the bearer and (asynchronously, via AppStateManager's
+        // app-scoped handler) signs Firebase out too, but Firebase may still report this uid as
+        // Authenticated for a moment after the 401. That must not mint a fresh bearer out from
+        // under the sign-out in flight (EMBIT-A18 round 4 item 3).
+        val testUser = createTestUser()
+        fakeAuthRepository.emitAuthState(AuthState.Authenticated(testUser))
+        fakeAuthRepository.setCurrentUser(testUser)
+        tokenStore.saveToken("stale-bearer")
+        var exchangeCalled = false
+        val meEngine = MockEngine { request ->
+            if (request.url.encodedPath == "/auth/firebase/exchange") exchangeCalled = true
+            respond(content = "", status = HttpStatusCode.Unauthorized)
+        }
+
+        val viewModel = createViewModel(meEngine)
+        viewModel.authState.first { it == AuthState.Unauthenticated }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertFalse(exchangeCalled, "a 401 restore must not let a still-active Firebase user trigger a fresh exchange")
+        assertNull(tokenStore.getToken())
+    }
+
+    @Test
+    fun aStoredValidBearerKeepsSignedInStateWhenFirebaseReportsNoUser() = runTest {
+        // The very first Unauthenticated emission from Firebase's own auth state (modeled here
+        // by moving the fake straight to Unauthenticated before construction, so it is the
+        // first value observeFirebaseAuthState() collects) must not overwrite a bearer session
+        // restoreSession() just confirmed (EMBIT-A18 round 4 item 4).
+        tokenStore.saveToken("valid-bearer")
+        val meEngine = MockEngine { respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders) }
+        fakeAuthRepository.emitAuthState(AuthState.Unauthenticated)
+
+        val viewModel = createViewModel(meEngine)
+        viewModel.authState.first { it == AuthState.SignedIn }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(
+            AuthState.SignedIn,
+            viewModel.authState.value,
+            "the initial Firebase Unauthenticated emission must not overwrite a valid restored emrgi session"
+        )
+        assertEquals("valid-bearer", tokenStore.getToken())
+    }
+
+    @Test
     fun signoutClearsTheStoredBearerAndTheNextRequestCarriesNoAuthorizationHeader() = runTest {
         var capturedAuthHeader: String? = "unset"
         val engine = MockEngine { request ->
