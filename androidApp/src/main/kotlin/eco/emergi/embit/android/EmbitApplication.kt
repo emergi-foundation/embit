@@ -86,7 +86,8 @@ class EmbitApplication : Application() {
             sessionRepository = GlobalContext.get().get(),
             authRepository = GlobalContext.get().get(),
             signedOutSignal = GlobalContext.get().get(),
-            bearerValidationGate = GlobalContext.get().get()
+            bearerValidationGate = GlobalContext.get().get(),
+            crashReporter = crashReporter
         )
 
         // Initialize app state manager for automatic sync

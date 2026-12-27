@@ -170,6 +170,11 @@ class AppStateManagerTest {
         override val events: Flow<Unit> = flow { emit(Unit) }
     }
 
+    /** As above: a named top-level class, not an inline object expression, for the same reason. */
+    private class SharedFlowNetworkAvailability(shared: MutableSharedFlow<Unit>) : NetworkAvailability {
+        override val events: Flow<Unit> = shared
+    }
+
     /** Never emits, so tests that don't care about the connectivity-triggered retry can ignore it. */
     private fun noNetworkAvailability(): NetworkAvailability = object : NetworkAvailability {
         override val events: Flow<Unit> = MutableSharedFlow()
@@ -698,6 +703,8 @@ class AppStateManagerTest {
             val callbackSlot = slot<ConnectivityManager.NetworkCallback>()
             val connectivityManager = mockk<ConnectivityManager> {
                 every { registerDefaultNetworkCallback(capture(callbackSlot)) } just Runs
+                // An offline cold start: no prior onLost is possible, matching this test's own name.
+                every { activeNetwork } returns null
             }
             val networkContext = mockk<Context> {
                 every { getSystemService(Context.CONNECTIVITY_SERVICE) } returns connectivityManager
@@ -757,4 +764,113 @@ class AppStateManagerTest {
         assertEquals(3, meRequestCount, "must stop retrying once maxValidationAttempts is exhausted")
         coVerify(exactly = 0) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
     }
+
+    // ----------------------------------------------------------------------------- (EMBIT-A22)
+
+    @Test
+    fun `test the production default max validation attempts is 50, not the old 1000`() = runTest {
+        var meRequestCount = 0
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val engine = virtualTimeEngine(dispatcher) {
+            meRequestCount += 1
+            respond(content = "", status = HttpStatusCode.ServiceUnavailable)
+        }
+        val apiClient = EmrgiApiClient(
+            engine = engine,
+            apiConfig = ApiConfig(baseUrl = "https://example.test"),
+            tokenStore = tokenStore,
+            signedOutSignal = signedOutSignal
+        )
+        // maxValidationAttempts is intentionally omitted below, exercising AppStateManager's own
+        // default directly rather than a value this test file chooses to forward.
+        val manager = AppStateManager(
+            context = context,
+            tokenStore = tokenStore,
+            bidirectionalSyncUseCase = bidirectionalSyncUseCase,
+            getSyncSettingsUseCase = getSyncSettingsUseCase,
+            appSettingsRepository = appSettingsRepository,
+            sessionRepository = EmrgiSessionRepository(apiClient, tokenStore),
+            authRepository = authRepository,
+            signedOutSignal = signedOutSignal,
+            bearerValidationGate = BearerValidationGate(),
+            dispatcher = dispatcher,
+            scheduleDataSync = { _, _ -> },
+            networkAvailability = noNetworkAvailability(),
+            validationRetryDelaysMs = listOf(1L)
+        )
+        createdVirtualManagers.add(manager)
+
+        manager.initialize()
+        tokenFlow.value = "stored-bearer"
+        // Hangs if the production default were still the old uncapped-in-practice 1000.
+        advanceUntilIdle()
+
+        assertEquals(50, meRequestCount, "the production-sane default attempt cap must be 50")
+        coVerify(exactly = 0) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `test registration SecurityException keeps the backoff path working`() =
+        runTest {
+            val throwingConnectivityManager = mockk<ConnectivityManager> {
+                every { activeNetwork } returns null
+                every { registerDefaultNetworkCallback(any()) } throws SecurityException("no ACCESS_NETWORK_STATE")
+            }
+            val throwingContext = mockk<Context> {
+                every { getSystemService(Context.CONNECTIVITY_SERVICE) } returns throwingConnectivityManager
+            }
+            var meRequestCount = 0
+            val manager = buildVirtualTimeAppStateManager(
+                meHandler = {
+                    meRequestCount += 1
+                    if (meRequestCount == 1) {
+                        respond(content = "", status = HttpStatusCode.ServiceUnavailable)
+                    } else {
+                        respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+                    }
+                },
+                // Constructing this must not throw, even though registration itself fails.
+                networkAvailability = AndroidNetworkAvailability(throwingContext),
+                validationRetryDelaysMs = listOf(30_000L)
+            )
+            coEvery { bidirectionalSyncUseCase(any(), any(), any(), any()) } returns successResult()
+
+            manager.initialize()
+            tokenFlow.value = "stored-bearer"
+            advanceUntilIdle()
+
+            assertEquals(
+                2,
+                meRequestCount,
+                "backoff-paced retries alone (no connectivity callback available) must still succeed"
+            )
+            coVerify(exactly = 1) { bidirectionalSyncUseCase(any(), any(), any(), any()) }
+        }
+
+    @Test
+    fun `test wakeup collector subscribes before first restoreSession call`() =
+        runBlocking {
+            val sharedEvents = MutableSharedFlow<Unit>()
+            val networkAvailability = SharedFlowNetworkAvailability(sharedEvents)
+            var subscriptionCountAtFirstRequest = -1
+            val meEngine = MockEngine {
+                subscriptionCountAtFirstRequest = sharedEvents.subscriptionCount.value
+                respond(content = """{"id":"member-1"}""", status = HttpStatusCode.OK, headers = jsonHeaders)
+            }
+            // Dispatchers.Default: a real, multi-threaded dispatcher, so the wake-up collector's
+            // launch() can genuinely race with this coroutine proceeding to restoreSession() if
+            // it isn't started with CoroutineStart.UNDISPATCHED.
+            val manager = buildAppStateManager(meEngine, networkAvailability = networkAvailability, dispatcher = Dispatchers.Default)
+
+            manager.initialize()
+            tokenFlow.value = "stored-bearer"
+
+            withTimeout(2000) { while (subscriptionCountAtFirstRequest == -1) delay(5) }
+
+            assertEquals(
+                1,
+                subscriptionCountAtFirstRequest,
+                "the wake-up collector must already be subscribed by the time the first restoreSession call fires"
+            )
+        }
 }
