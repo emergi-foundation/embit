@@ -17,11 +17,15 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.datetime.Clock
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -56,6 +60,18 @@ class EmrgiSyncRepositoryTest {
     private fun uploadRequestBody(request: HttpRequestData): ReadingsUploadRequest =
         wireJson.decodeFromString(
             ReadingsUploadRequest.serializer(),
+            (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+        )
+
+    private fun devicePatchRequestBody(request: HttpRequestData): DevicePatchRequest =
+        wireJson.decodeFromString(
+            DevicePatchRequest.serializer(),
+            (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+        )
+
+    private fun deviceRegistrationRequestBody(request: HttpRequestData): DeviceRegistrationRequest =
+        wireJson.decodeFromString(
+            DeviceRegistrationRequest.serializer(),
             (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
         )
 
@@ -541,6 +557,177 @@ class EmrgiSyncRepositoryTest {
             )
             // The backlog is now fully restored: the cursor is cleared (next_since null).
             assertEquals(null, syncStateStore.get("restore_cursor"))
+        }
+
+    @Test
+    fun `updateFcmToken PATCHes devices slash id with fcm_token when the device is registered`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var requestCount = 0
+            var capturedMethod: HttpMethod? = null
+            var capturedPath: String? = null
+            var capturedBody: DevicePatchRequest? = null
+            val engine = MockEngine { request ->
+                requestCount += 1
+                capturedMethod = request.method
+                capturedPath = request.url.encodedPath
+                capturedBody = devicePatchRequestBody(request)
+                respond(
+                    content = wireJson.encodeToString(DeviceRegistrationResponse.serializer(), DeviceRegistrationResponse(id = DEVICE_ID)),
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders
+                )
+            }
+            val syncStateStore = FakeSyncStateStore(mapOf("device_id" to DEVICE_ID))
+            val repository = buildRepository(engine, syncStateStore = syncStateStore)
+
+            val result = repository.updateFcmToken("new-fcm-token")
+
+            assertEquals(1, requestCount, "exactly one PATCH request")
+            assertEquals(HttpMethod.Patch, capturedMethod)
+            assertEquals("/api/v1/devices/$DEVICE_ID", capturedPath)
+            assertEquals("new-fcm-token", capturedBody?.fcmToken)
+            assertTrue(result.isSuccess)
+        }
+
+    @Test
+    fun `updateFcmToken without a device id caches the token and sends it with registerDevice`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var requestCount = 0
+            var capturedBody: DeviceRegistrationRequest? = null
+            val engine = MockEngine { request ->
+                requestCount += 1
+                capturedBody = deviceRegistrationRequestBody(request)
+                respond(
+                    content = wireJson.encodeToString(DeviceRegistrationResponse.serializer(), DeviceRegistrationResponse(id = DEVICE_ID)),
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders
+                )
+            }
+            val syncStateStore = FakeSyncStateStore()
+            val repository = buildRepository(engine, syncStateStore = syncStateStore)
+
+            val cacheResult = repository.updateFcmToken("pending-token")
+
+            assertEquals(0, requestCount, "no PATCH is sent without a registered device")
+            assertTrue(cacheResult.isSuccess)
+            assertEquals("pending-token", syncStateStore.get("pending_fcm_token"))
+
+            val deviceInfo = DeviceInfo(
+                deviceId = "local-device-key",
+                deviceName = "Pixel",
+                deviceModel = "Pixel 8",
+                osVersion = "14",
+                appVersion = "2.2.3",
+                lastActiveTimestamp = 0,
+                manufacturer = "Google"
+            )
+            val registerResult = repository.registerDevice(deviceInfo)
+
+            assertEquals(1, requestCount)
+            assertEquals("pending-token", capturedBody?.fcmToken)
+            assertTrue(registerResult.isSuccess)
+            // The cached token has now been delivered to the backend and is cleared locally.
+            assertEquals(null, syncStateStore.get("pending_fcm_token"))
+        }
+
+    @Test
+    fun `updateFcmToken during a persisted rate-limit window caches the token instead of dropping it`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var requestCount = 0
+            val engine = MockEngine {
+                requestCount += 1
+                respond(content = "", status = HttpStatusCode.OK, headers = jsonHeaders)
+            }
+            val futureRateLimit = (Clock.System.now().toEpochMilliseconds() + 60_000).toString()
+            val syncStateStore = FakeSyncStateStore(
+                mapOf("device_id" to DEVICE_ID, "rate_limited_until" to futureRateLimit)
+            )
+            val repository = buildRepository(engine, syncStateStore = syncStateStore)
+
+            val result = repository.updateFcmToken("rate-limited-token")
+
+            assertEquals(0, requestCount, "still inside the persisted window: no PATCH is sent")
+            assertTrue(result.isFailure)
+            // The token must stay cached so a later call (once the window clears) can still
+            // deliver it - it is not lost just because this attempt was skipped.
+            assertEquals("rate-limited-token", syncStateStore.get("pending_fcm_token"))
+        }
+
+    @Test
+    fun `a failed PATCH keeps the fcm token cached for a later retry`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val engine = MockEngine { respond(content = "", status = HttpStatusCode.InternalServerError) }
+            val syncStateStore = FakeSyncStateStore(mapOf("device_id" to DEVICE_ID))
+            val repository = buildRepository(engine, syncStateStore = syncStateStore)
+
+            val result = repository.updateFcmToken("retry-me")
+
+            assertTrue(result.isFailure)
+            assertEquals("retry-me", syncStateStore.get("pending_fcm_token"))
+        }
+
+    @Test
+    fun `a token arriving while registerDevice is in flight is delivered once registration completes`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val registrationGate = CompletableDeferred<Unit>()
+            var registrationFcmToken: String? = null
+            val patchTokens = mutableListOf<String>()
+            val engine = MockEngine { request ->
+                when (request.method) {
+                    HttpMethod.Post -> {
+                        registrationFcmToken = deviceRegistrationRequestBody(request).fcmToken
+                        // Suspends here until the test lets registration proceed, simulating a
+                        // token update that arrives mid-flight.
+                        registrationGate.await()
+                        respond(
+                            content = wireJson.encodeToString(
+                                DeviceRegistrationResponse.serializer(),
+                                DeviceRegistrationResponse(id = DEVICE_ID)
+                            ),
+                            status = HttpStatusCode.OK,
+                            headers = jsonHeaders
+                        )
+                    }
+                    HttpMethod.Patch -> {
+                        patchTokens.add(devicePatchRequestBody(request).fcmToken)
+                        respond(
+                            content = wireJson.encodeToString(
+                                DeviceRegistrationResponse.serializer(),
+                                DeviceRegistrationResponse(id = DEVICE_ID)
+                            ),
+                            status = HttpStatusCode.OK,
+                            headers = jsonHeaders
+                        )
+                    }
+                    else -> error("unexpected ${request.method}")
+                }
+            }
+            val syncStateStore = FakeSyncStateStore()
+            val repository = buildRepository(engine, syncStateStore = syncStateStore)
+            val deviceInfo = DeviceInfo(
+                deviceId = "local-device-key",
+                deviceName = "Pixel",
+                deviceModel = "Pixel 8",
+                osVersion = "14",
+                appVersion = "2.2.3",
+                lastActiveTimestamp = 0,
+                manufacturer = "Google"
+            )
+
+            assertTrue(repository.updateFcmToken("token-A").isSuccess)
+
+            val registerJob = launch { repository.registerDevice(deviceInfo) }
+            // registerDevice has read "token-A" and is now suspended inside the POST: a token
+            // update arriving in this window must not be overwritten or dropped.
+            assertTrue(repository.updateFcmToken("token-B").isSuccess)
+            assertEquals("token-B", syncStateStore.get("pending_fcm_token"))
+
+            registrationGate.complete(Unit)
+            registerJob.join()
+
+            assertEquals("token-A", registrationFcmToken, "registration sent the token cached when it started")
+            assertEquals(listOf("token-B"), patchTokens, "the newer token is PATCHed once the device id is known")
+            assertEquals(null, syncStateStore.get("pending_fcm_token"))
         }
 
     private fun sampleWireReading(clientUuid: String) = ReadingWireModel(

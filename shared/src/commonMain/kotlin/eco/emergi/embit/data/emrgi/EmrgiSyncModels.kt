@@ -3,7 +3,11 @@ package eco.emergi.embit.data.emrgi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** `POST /api/v1/devices` request body. */
+/**
+ * `POST /api/v1/devices` request body. [fcmToken] carries a push token that arrived (via
+ * [eco.emergi.embit.domain.repositories.ISyncRepository.updateFcmToken]) before the device had
+ * a backend id, so it rides along with the very first registration instead of being dropped.
+ */
 @Serializable
 internal data class DeviceRegistrationRequest(
     @SerialName("device_key") val deviceKey: String,
@@ -11,12 +15,19 @@ internal data class DeviceRegistrationRequest(
     val manufacturer: String,
     val model: String,
     @SerialName("os_version") val osVersion: String,
-    @SerialName("app_version") val appVersion: String
+    @SerialName("app_version") val appVersion: String,
+    @SerialName("fcm_token") val fcmToken: String? = null
 )
 
 /** `POST /api/v1/devices` response body. `id` is the backend's `member_device.id` (a uuid). */
 @Serializable
 internal data class DeviceRegistrationResponse(val id: String)
+
+/** `PATCH /api/v1/devices/{id}` request body: update the device's FCM push token. */
+@Serializable
+internal data class DevicePatchRequest(
+    @SerialName("fcm_token") val fcmToken: String
+)
 
 /** One item of a `POST /api/v1/devices/{id}/readings` request body, or of a restore page. */
 @Serializable

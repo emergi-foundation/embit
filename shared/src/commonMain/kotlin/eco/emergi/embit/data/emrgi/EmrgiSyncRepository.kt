@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import kotlinx.serialization.json.Json
@@ -27,7 +29,14 @@ import kotlinx.serialization.json.JsonElement
  * backend reports no further `next_since`. A 429 persists a not-before timestamp in
  * [syncStateStore] so later runs skip the request entirely until that window passes. Both the
  * readings endpoints are gated behind the `embit_sync_v1` feature flag: a 404 there means the
- * flag is off, not a missing resource.
+ * flag is off, not a missing resource. [updateFcmToken] always caches the token in
+ * [syncStateStore] first, then PATCHes `/api/v1/devices/{id} {fcm_token}` if a device id is
+ * already known, clearing the cache only once the backend confirms it; a missing device id, a
+ * rate limit, or a failed PATCH all leave it cached for the next attempt. [fcmTokenMutex] guards
+ * every read/write of that cached token (across both [updateFcmToken] and [registerDevice]) so a
+ * token that arrives while [registerDevice]'s POST is in flight is never overwritten by, or
+ * clobbers, the token that request actually sent - [registerDevice] re-checks the cache after
+ * the POST completes and delivers it immediately by PATCH if it differs from what was sent.
  *
  * The device list is not yet backed by a backend endpoint; sync settings moved to
  * [EmrgiAppSettingsRepository] (`/api/v1/me/app-settings`, card EMBIT-A5).
@@ -43,20 +52,69 @@ class EmrgiSyncRepository(
 
     private val json = Json { ignoreUnknownKeys = true }
     private val syncStatusFlow = MutableStateFlow(SyncStatus())
+    private val fcmTokenMutex = Mutex()
 
     override suspend fun registerDevice(deviceInfo: DeviceInfo): Result<Unit> {
         if (isRateLimited()) return Result.failure(Exception("Rate limited"))
+        val pendingFcmToken = fcmTokenMutex.withLock { syncStateStore.get(KEY_PENDING_FCM_TOKEN) }
         val request = DeviceRegistrationRequest(
             deviceKey = deviceInfo.deviceId,
             platform = "android",
             manufacturer = deviceInfo.manufacturer,
             model = deviceInfo.deviceModel,
             osVersion = deviceInfo.osVersion,
-            appVersion = deviceInfo.appVersion
+            appVersion = deviceInfo.appVersion,
+            fcmToken = pendingFcmToken
         )
         return when (val result = apiClient.post<DeviceRegistrationResponse, DeviceRegistrationRequest>(DEVICES_PATH, request)) {
             is EmrgiResult.Success -> {
-                syncStateStore.set(KEY_DEVICE_ID, result.data.id)
+                val deviceId = result.data.id
+                syncStateStore.set(KEY_DEVICE_ID, deviceId)
+                fcmTokenMutex.withLock {
+                    // Re-read rather than trusting the pre-POST snapshot: a newer token may have
+                    // been cached by a concurrent updateFcmToken while the POST was in flight, in
+                    // which case it was never part of this registration payload and must still be
+                    // delivered, not dropped.
+                    val currentPending = syncStateStore.get(KEY_PENDING_FCM_TOKEN)
+                    when {
+                        currentPending == null -> Unit
+                        currentPending == pendingFcmToken -> syncStateStore.clear(KEY_PENDING_FCM_TOKEN)
+                        else -> deliverPendingToken(deviceId, currentPending)
+                    }
+                }
+                Result.success(Unit)
+            }
+            is EmrgiResult.Failure -> {
+                if (result.error is EmrgiApiError.RateLimited) persistRateLimitWindow(result.error.retryAfterSeconds)
+                Result.failure(Exception(describe(result.error)))
+            }
+        }
+    }
+
+    /**
+     * Caches [token] in [syncStateStore] first, then delivers it immediately if the device
+     * already has an id. The cache is only cleared once the backend confirms the PATCH, so a
+     * missing device id, a persisted rate-limit window, or a failed PATCH all leave it cached for
+     * the next attempt (another token update, or the delivery [registerDevice] retries once the
+     * device id becomes known) instead of being silently lost - Firebase need not re-emit a token
+     * that was never actually delivered.
+     */
+    override suspend fun updateFcmToken(token: String): Result<Unit> = fcmTokenMutex.withLock {
+        syncStateStore.set(KEY_PENDING_FCM_TOKEN, token)
+        val deviceId = syncStateStore.get(KEY_DEVICE_ID) ?: return@withLock Result.success(Unit)
+        deliverPendingToken(deviceId, token)
+    }
+
+    /**
+     * PATCHes [token] to [deviceId] and clears the cached pending token only on success. Must be
+     * called with [fcmTokenMutex] held.
+     */
+    private suspend fun deliverPendingToken(deviceId: String, token: String): Result<Unit> {
+        if (isRateLimited()) return Result.failure(Exception("Rate limited"))
+        val path = "$DEVICES_PATH/$deviceId"
+        return when (val result = apiClient.patch<JsonElement, DevicePatchRequest>(path, DevicePatchRequest(token))) {
+            is EmrgiResult.Success -> {
+                syncStateStore.clear(KEY_PENDING_FCM_TOKEN)
                 Result.success(Unit)
             }
             is EmrgiResult.Failure -> {
@@ -382,5 +440,6 @@ class EmrgiSyncRepository(
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_RESTORE_CURSOR = "restore_cursor"
         private const val KEY_RATE_LIMITED_UNTIL = "rate_limited_until"
+        private const val KEY_PENDING_FCM_TOKEN = "pending_fcm_token"
     }
 }

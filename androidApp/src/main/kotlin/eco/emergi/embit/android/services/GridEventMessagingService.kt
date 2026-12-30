@@ -5,8 +5,8 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import eco.emergi.embit.data.emrgi.EmrgiAnalytics
 import eco.emergi.embit.domain.models.*
+import eco.emergi.embit.domain.repositories.ISyncRepository
 import eco.emergi.embit.domain.repositories.IUserPreferencesRepository
-import eco.emergi.embit.domain.repositories.IVppRepository
 import eco.emergi.embit.domain.vpp.VppControlExecutor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +36,7 @@ class GridEventMessagingService : FirebaseMessagingService(), KoinComponent {
     private val emrgiAnalytics: EmrgiAnalytics by inject()
     private val vppControlExecutor: VppControlExecutor by inject()
     private val userPreferencesRepository: IUserPreferencesRepository by inject()
-    private val vppRepository: IVppRepository by inject()
+    private val syncRepository: ISyncRepository by inject()
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -146,7 +146,6 @@ class GridEventMessagingService : FirebaseMessagingService(), KoinComponent {
                 // Report performance back to server (via VPP repository)
                 // This would send the metrics to your backend
                 // vppRepository.reportEventPerformance(performance)
-
             } catch (e: Exception) {
                 Log.e(TAG, "Error handling grid event", e)
             }
@@ -216,19 +215,19 @@ class GridEventMessagingService : FirebaseMessagingService(), KoinComponent {
     }
 
     /**
-     * Called when FCM registration token is updated
-     * Upload to your server to enable push notifications
+     * Called when the FCM registration token is updated. Hands it to [syncRepository], which
+     * PATCHes it to the backend if the device is already registered, or caches it to send with
+     * the next device registration otherwise.
      */
     override fun onNewToken(token: String) {
         Log.d(TAG, "New FCM token: $token")
 
-        // TODO: Send token to your backend server
         serviceScope.launch {
-            try {
-                // Example: vppRepository.uploadFcmToken(token)
-                Log.d(TAG, "FCM token uploaded to server")
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to upload FCM token", e)
+            val result = syncRepository.updateFcmToken(token)
+            if (result.isFailure) {
+                Log.e(TAG, "Failed to update FCM token", result.exceptionOrNull())
+            } else {
+                Log.d(TAG, "FCM token updated")
             }
         }
     }
