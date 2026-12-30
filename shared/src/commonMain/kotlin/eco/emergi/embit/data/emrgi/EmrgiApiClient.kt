@@ -15,6 +15,7 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
@@ -91,6 +92,14 @@ class EmrgiApiClient(
 
     suspend inline fun <reified T> delete(path: String, flagGated: Boolean = false): EmrgiResult<T> =
         request(flagGated) { httpClient.delete(path) }
+
+    suspend inline fun <reified T, reified B> patch(path: String, body: B, flagGated: Boolean = false): EmrgiResult<T> =
+        request(flagGated) {
+            httpClient.patch(path) {
+                contentType(ContentType.Application.Json)
+                setBody(body)
+            }
+        }
 
     /**
      * Everything that can fail on a live response — not just sending the request but also

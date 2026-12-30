@@ -71,6 +71,16 @@ interface ISyncRepository {
     suspend fun registerDevice(deviceInfo: DeviceInfo): Result<Unit>
 
     /**
+     * Update the FCM push token for this device. If the device is already registered, this
+     * PATCHes it to the backend immediately; otherwise the token is cached locally and sent
+     * along with the next [registerDevice] call once the device has a backend id.
+     *
+     * @param token The new FCM registration token
+     * @return Result indicating success or failure
+     */
+    suspend fun updateFcmToken(token: String): Result<Unit>
+
+    /**
      * Get all devices registered for the current user
      *
      * @return List of device information

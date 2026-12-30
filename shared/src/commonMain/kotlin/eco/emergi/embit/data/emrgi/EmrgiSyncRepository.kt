@@ -27,7 +27,9 @@ import kotlinx.serialization.json.JsonElement
  * backend reports no further `next_since`. A 429 persists a not-before timestamp in
  * [syncStateStore] so later runs skip the request entirely until that window passes. Both the
  * readings endpoints are gated behind the `embit_sync_v1` feature flag: a 404 there means the
- * flag is off, not a missing resource.
+ * flag is off, not a missing resource. [updateFcmToken] PATCHes `/api/v1/devices/{id}
+ * {fcm_token}` once a device id is known, else caches the token so [registerDevice] sends it
+ * with the initial registration.
  *
  * The device list is not yet backed by a backend endpoint; sync settings moved to
  * [EmrgiAppSettingsRepository] (`/api/v1/me/app-settings`, card EMBIT-A5).
@@ -46,17 +48,46 @@ class EmrgiSyncRepository(
 
     override suspend fun registerDevice(deviceInfo: DeviceInfo): Result<Unit> {
         if (isRateLimited()) return Result.failure(Exception("Rate limited"))
+        val pendingFcmToken = syncStateStore.get(KEY_PENDING_FCM_TOKEN)
         val request = DeviceRegistrationRequest(
             deviceKey = deviceInfo.deviceId,
             platform = "android",
             manufacturer = deviceInfo.manufacturer,
             model = deviceInfo.deviceModel,
             osVersion = deviceInfo.osVersion,
-            appVersion = deviceInfo.appVersion
+            appVersion = deviceInfo.appVersion,
+            fcmToken = pendingFcmToken
         )
         return when (val result = apiClient.post<DeviceRegistrationResponse, DeviceRegistrationRequest>(DEVICES_PATH, request)) {
             is EmrgiResult.Success -> {
                 syncStateStore.set(KEY_DEVICE_ID, result.data.id)
+                if (pendingFcmToken != null) syncStateStore.clear(KEY_PENDING_FCM_TOKEN)
+                Result.success(Unit)
+            }
+            is EmrgiResult.Failure -> {
+                if (result.error is EmrgiApiError.RateLimited) persistRateLimitWindow(result.error.retryAfterSeconds)
+                Result.failure(Exception(describe(result.error)))
+            }
+        }
+    }
+
+    /**
+     * PATCHes the token to the backend when the device already has an id; otherwise caches it
+     * in [syncStateStore] so it rides along with the next [registerDevice] call instead of
+     * being lost.
+     */
+    override suspend fun updateFcmToken(token: String): Result<Unit> {
+        val deviceId = syncStateStore.get(KEY_DEVICE_ID)
+            ?: run {
+                syncStateStore.set(KEY_PENDING_FCM_TOKEN, token)
+                return Result.success(Unit)
+            }
+        if (isRateLimited()) return Result.failure(Exception("Rate limited"))
+
+        val path = "$DEVICES_PATH/$deviceId"
+        return when (val result = apiClient.patch<JsonElement, DevicePatchRequest>(path, DevicePatchRequest(token))) {
+            is EmrgiResult.Success -> {
+                syncStateStore.clear(KEY_PENDING_FCM_TOKEN)
                 Result.success(Unit)
             }
             is EmrgiResult.Failure -> {
@@ -382,5 +413,6 @@ class EmrgiSyncRepository(
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_RESTORE_CURSOR = "restore_cursor"
         private const val KEY_RATE_LIMITED_UNTIL = "rate_limited_until"
+        private const val KEY_PENDING_FCM_TOKEN = "pending_fcm_token"
     }
 }
