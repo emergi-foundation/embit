@@ -1,0 +1,59 @@
+# Speed targets for embit's build, app start and sync.
+#
+# Filed by the "Give embit speed targets for its build, app start and sync" card. Each target is
+# 1.5x the value measured on 2026-12-29 (three clean runs per Gradle configuration, `clean` before
+# every timed run). Raw per-run numbers, the exact commands and the machine description are in
+# docs/perf/speed-targets-2026-12-29.md; the weekly "fleet-asana-weekly-speed-check" job on Fleet
+# Orchestrator reads this file and reports when a measured value exceeds its target.
+#
+# Build configuration: verify.sh now passes --build-cache (adopted: see docs/perf/speed-targets-2026-12-29.md).
+measured_on: "2026-12-29"
+
+targets:
+  full_check_seconds:
+    unit: seconds
+    command: "bash verify.sh --full"
+    # Assumes a warm Gradle build cache in ~/.gradle, which is how the loop runs on its build
+    # host (the cache store survives `clean`; only changed modules rebuild). A fresh host, an
+    # evicted cache or a Gradle upgrade is a cold-cache run: compare that against the target
+    # below, not this one.
+    target: 71
+    measured_baseline_seconds: 47
+
+  full_check_cold_cache_seconds:
+    unit: seconds
+    command: "bash verify.sh --full with no usable Gradle build cache (measured as-is, caching off)"
+    target: 411
+    measured_baseline_seconds: 274
+
+  release_apk_bytes:
+    status: not_measured
+    # The card asked for the release app file. `./gradlew :androidApp:assembleProductionRelease`
+    # fails at configuration time on this tree (Sentry Android Gradle plugin 6.30.0 cannot create
+    # uploadSentryProguardMappingsProductionRelease on Gradle 8.7: SentryCliExecTask
+    # .setIgnoreExitValue(boolean) NoSuchMethod), with or without a keystore, so no minified
+    # release artifact can be produced yet. Tracked by [fleet-asana-embit-release-build-sentry-plugin];
+    # that card replaces this entry with the measured size. Until then dev_debug_apk_bytes below is
+    # the only installable artifact verify.sh builds and stands in as the size target.
+    reason: "assembleProductionRelease fails at configuration (Sentry Gradle plugin vs Gradle 8.7); see fleet-asana-embit-release-build-sentry-plugin"
+
+  dev_debug_apk_bytes:
+    unit: bytes
+    # Stand-in for release_apk_bytes (see above): not minified or shrunk, so it tracks code and
+    # resource growth but not release-size regressions in R8 configuration.
+    command: ":androidApp:assembleDevDebug -> androidApp/build/outputs/apk/dev/debug/androidApp-dev-debug.apk"
+    target: 46607566
+    measured_baseline_bytes: 31071711
+
+  sync_1000_readings_seconds:
+    unit: seconds
+    command: "./gradlew :shared:testDebugUnitTest --tests eco.emergi.embit.data.emrgi.EmrgiSyncRepositorySyncTimingTest (JUnit testcase time)"
+    target: 1.85
+    measured_baseline_seconds: 1.233
+
+  app_start_seconds:
+    status: not_measured
+    reason: >-
+      No instrumented (androidTest) source set exists in this repo and no CI workflow or
+      verify.sh step provisions an emulator/AVD, so there is no existing check this target could
+      attach to. Adding emulator provisioning is out of scope for this card.

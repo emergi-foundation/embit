@@ -139,13 +139,18 @@ def scan_paths(paths: list[str]) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    problems = scan_paths(argv or tracked_files())
+    paths = argv or tracked_files()
+    problems = scan_paths(paths)
     for line in problems:
         print(f"secret-scan: {line}", file=sys.stderr)
     if problems:
         print(f"secret-scan: {len(problems)} finding(s); values not shown. "
               f"Move the value to a GitHub secret or a gitignored file.", file=sys.stderr)
         return 1
+    # Printed on every run, Gradle cache or not, so a cached build's output still shows the
+    # scan executed rather than being skipped: this script is a plain process, never a Gradle
+    # task, so it has nothing to be cached against.
+    print(f"secret-scan: {len(paths)} tracked file(s) scanned, 0 finding(s)")
     return 0
 
 
