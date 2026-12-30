@@ -62,12 +62,45 @@ never a Gradle task, so the cache cannot skip it). Signing: `validateSigningDevD
 
 Median full check: **227 s**. Not adopted: the build cache already took the win; one change at a time.
 
+## Release app size: not measured
+
+The card asked for the size of the release app file. `./gradlew :androidApp:assembleProductionRelease`
+was tried with the local Android debug key passed through `KEYSTORE_FILE`/`KEYSTORE_PASSWORD`/
+`KEY_ALIAS`/`KEY_PASSWORD` (a throwaway signature changes only the signature block) and failed at
+configuration time, before any compile:
+
+    Could not determine the dependencies of task ':androidApp:assembleProductionRelease'.
+    > Could not create task ':androidApp:uploadSentryProguardMappingsProductionRelease'.
+       > 'org.gradle.api.tasks.Exec io.sentry.android.gradle.tasks.SentryCliExecTask.setIgnoreExitValue(boolean)'
+
+The pinned Sentry Android Gradle plugin (6.30.0) expects a newer Gradle Exec API than the wrapper's
+Gradle 8.7. This is a repo bug independent of this card, filed as
+`fleet-asana-embit-release-build-sentry-plugin`; `config/speed.yaml` carries `release_apk_bytes`
+as `not_measured` with that reference, and the dev-debug APK stands in as the size target until it
+is fixed.
+
+## How the sync baseline was taken
+
+Only runs in which `:shared:testDebugUnitTest` actually executed count: the three cached runs
+restored the test report (time included) from an earlier build, so their identical 1.303 s is
+not a measurement. The six executed timings, sorted: 0.815, 1.134, 1.164, 1.302, 1.511,
+1.745 s (as-is runs 1, 3, 4 and parallel runs 1, 2, 3). Median (1.164 + 1.302) / 2 = **1.233 s**.
+
+## Warm versus cold cache
+
+`full_check_seconds` (71 s) assumes the warm `~/.gradle` build cache the loop's host keeps
+between tasks. A cold cache (fresh host, evicted store, Gradle upgrade) is the as-is case:
+median 274 s, so `full_check_cold_cache_seconds` is 411 s. The weekly check should compare a
+cold run against that target rather than report a false regression.
+
 ## Targets written to config/speed.yaml
 
 | target | baseline (cache) | target (1.5x) |
 |---|---|---|
-| full_check_seconds | 47 | 71 |
-| dev_debug_apk_bytes | 31,071,711 | 46,607,566 |
+| full_check_seconds (warm cache) | 47 | 71 |
+| full_check_cold_cache_seconds | 274 | 411 |
+| release_apk_bytes | not measured | release build fails at configuration (see above) |
+| dev_debug_apk_bytes (stand-in) | 31,071,711 | 46,607,566 |
 | sync_1000_readings_seconds | 1.233 | 1.85 |
 | app_start_seconds | not measured | no emulator in any existing check |
 

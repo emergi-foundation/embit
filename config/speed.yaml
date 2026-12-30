@@ -13,15 +13,34 @@ targets:
   full_check_seconds:
     unit: seconds
     command: "bash verify.sh --full"
+    # Assumes a warm Gradle build cache in ~/.gradle, which is how the loop runs on its build
+    # host (the cache store survives `clean`; only changed modules rebuild). A fresh host, an
+    # evicted cache or a Gradle upgrade is a cold-cache run: compare that against the target
+    # below, not this one.
     target: 71
     measured_baseline_seconds: 47
 
+  full_check_cold_cache_seconds:
+    unit: seconds
+    command: "bash verify.sh --full with no usable Gradle build cache (measured as-is, caching off)"
+    target: 411
+    measured_baseline_seconds: 274
+
+  release_apk_bytes:
+    status: not_measured
+    # The card asked for the release app file. `./gradlew :androidApp:assembleProductionRelease`
+    # fails at configuration time on this tree (Sentry Android Gradle plugin 6.30.0 cannot create
+    # uploadSentryProguardMappingsProductionRelease on Gradle 8.7: SentryCliExecTask
+    # .setIgnoreExitValue(boolean) NoSuchMethod), with or without a keystore, so no minified
+    # release artifact can be produced yet. Tracked by [fleet-asana-embit-release-build-sentry-plugin];
+    # that card replaces this entry with the measured size. Until then dev_debug_apk_bytes below is
+    # the only installable artifact verify.sh builds and stands in as the size target.
+    reason: "assembleProductionRelease fails at configuration (Sentry Gradle plugin vs Gradle 8.7); see fleet-asana-embit-release-build-sentry-plugin"
+
   dev_debug_apk_bytes:
     unit: bytes
-    # verify.sh --full never produces a signed release APK: the release signingConfig needs a
-    # keystore that is never committed and is absent in a loop worktree. The dev-debug APK that
-    # `:androidApp:assembleDevDebug` produces is the only installable artifact verify.sh builds,
-    # so its size is the target here.
+    # Stand-in for release_apk_bytes (see above): not minified or shrunk, so it tracks code and
+    # resource growth but not release-size regressions in R8 configuration.
     command: ":androidApp:assembleDevDebug -> androidApp/build/outputs/apk/dev/debug/androidApp-dev-debug.apk"
     target: 46607566
     measured_baseline_bytes: 31071711
