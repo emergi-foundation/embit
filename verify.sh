@@ -33,5 +33,8 @@ fi
 # 4. Tests + coverage floor in one Gradle invocation; --full adds the APK.
 tasks=(:shared:testDebugUnitTest :androidApp:testDevDebugUnitTest :shared:jacocoTestCoverageVerification)
 [ "${1:-}" = "--full" ] && tasks+=(:androidApp:assembleDevDebug)
-./gradlew --no-daemon --console=plain "${tasks[@]}" || fail "gradle ${tasks[*]}"
+# --build-cache: measured 2026-12-29 (docs/perf/speed-targets-2026-12-29.md); the cache store in
+# ~/.gradle survives `clean`, so a loop worktree reuses unchanged module outputs. The secret scan
+# above is a plain process and validateSigning* is not cacheable: both run fresh every time.
+./gradlew --no-daemon --console=plain --build-cache "${tasks[@]}" || fail "gradle ${tasks[*]}"
 echo "verify: OK"

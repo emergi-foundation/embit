@@ -1,46 +1,36 @@
 # Speed targets for embit's build, app start and sync.
 #
-# Filed by the "Give embit speed targets for its build, app start and sync" card: each target
-# below is 1.5x the value actually measured (three clean runs per Gradle config; `clean` runs
-# before every timed run so no config benefits from another config's leftover build/ output) on
-# the day this file was written. The weekly "fleet-asana-weekly-speed-check" job on Fleet
+# Filed by the "Give embit speed targets for its build, app start and sync" card. Each target is
+# 1.5x the value measured on 2026-12-29 (three clean runs per Gradle configuration, `clean` before
+# every timed run). Raw per-run numbers, the exact commands and the machine description are in
+# docs/perf/speed-targets-2026-12-29.md; the weekly "fleet-asana-weekly-speed-check" job on Fleet
 # Orchestrator reads this file and reports when a measured value exceeds its target.
 #
-# Methodology for full_check_seconds: `bash verify.sh --full` (the Ralph loop's definition of
-# done) was timed three times as-is (no Gradle build cache, no parallel builds — the loop's
-# normal mode), three times with `--build-cache` added to the gradle invocation, and three times
-# with `--parallel` added. The build cache gave a large, repeatable win on a clean build (its
-# store in ~/.gradle survives `./gradlew clean`, which only deletes build/ output dirs) with no
-# increase in peak measured system memory and the same test/coverage result, so verify.sh now
-# passes --build-cache. `--parallel` did not reliably beat the baseline on this run (this module
-# graph is two projects with androidApp depending on shared, so there is little independent task
-# work to parallelize) and raised peak memory, so it was not adopted. Raw per-run numbers are in
-# the card/PR comment for this change.
+# Build configuration: verify.sh now passes --build-cache (adopted: see docs/perf/speed-targets-2026-12-29.md).
 measured_on: "2026-12-29"
 
 targets:
   full_check_seconds:
     unit: seconds
     command: "bash verify.sh --full"
-    target: <<FULL_TARGET>>
-    measured_baseline_seconds: <<FULL_BASELINE>>
+    target: 71
+    measured_baseline_seconds: 47
 
-  release_apk_bytes:
+  dev_debug_apk_bytes:
     unit: bytes
     # verify.sh --full never produces a signed release APK: the release signingConfig needs a
-    # keystore (androidApp/keystore.properties or KEYSTORE_* env vars) that is never committed
-    # and is not present in a loop worktree or this measurement. The dev-debug APK that
+    # keystore that is never committed and is absent in a loop worktree. The dev-debug APK that
     # `:androidApp:assembleDevDebug` produces is the only installable artifact verify.sh builds,
-    # so it is the size target here.
-    command: ":androidApp:assembleDevDebug (dev-debug APK)"
-    target: <<APK_TARGET>>
-    measured_baseline_bytes: <<APK_BASELINE>>
+    # so its size is the target here.
+    command: ":androidApp:assembleDevDebug -> androidApp/build/outputs/apk/dev/debug/androidApp-dev-debug.apk"
+    target: 46607566
+    measured_baseline_bytes: 31071711
 
   sync_1000_readings_seconds:
     unit: seconds
-    command: "./gradlew :shared:testDebugUnitTest --tests eco.emergi.embit.data.emrgi.EmrgiSyncRepositorySyncTimingTest"
-    target: <<SYNC_TARGET>>
-    measured_baseline_seconds: <<SYNC_BASELINE>>
+    command: "./gradlew :shared:testDebugUnitTest --tests eco.emergi.embit.data.emrgi.EmrgiSyncRepositorySyncTimingTest (JUnit testcase time)"
+    target: 1.85
+    measured_baseline_seconds: 1.233
 
   app_start_seconds:
     status: not_measured
