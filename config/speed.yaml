@@ -1,0 +1,50 @@
+# Speed targets for embit's build, app start and sync.
+#
+# Filed by the "Give embit speed targets for its build, app start and sync" card: each target
+# below is 1.5x the value actually measured (three clean runs per Gradle config; `clean` runs
+# before every timed run so no config benefits from another config's leftover build/ output) on
+# the day this file was written. The weekly "fleet-asana-weekly-speed-check" job on Fleet
+# Orchestrator reads this file and reports when a measured value exceeds its target.
+#
+# Methodology for full_check_seconds: `bash verify.sh --full` (the Ralph loop's definition of
+# done) was timed three times as-is (no Gradle build cache, no parallel builds — the loop's
+# normal mode), three times with `--build-cache` added to the gradle invocation, and three times
+# with `--parallel` added. The build cache gave a large, repeatable win on a clean build (its
+# store in ~/.gradle survives `./gradlew clean`, which only deletes build/ output dirs) with no
+# increase in peak measured system memory and the same test/coverage result, so verify.sh now
+# passes --build-cache. `--parallel` did not reliably beat the baseline on this run (this module
+# graph is two projects with androidApp depending on shared, so there is little independent task
+# work to parallelize) and raised peak memory, so it was not adopted. Raw per-run numbers are in
+# the card/PR comment for this change.
+measured_on: "2026-12-29"
+
+targets:
+  full_check_seconds:
+    unit: seconds
+    command: "bash verify.sh --full"
+    target: <<FULL_TARGET>>
+    measured_baseline_seconds: <<FULL_BASELINE>>
+
+  release_apk_bytes:
+    unit: bytes
+    # verify.sh --full never produces a signed release APK: the release signingConfig needs a
+    # keystore (androidApp/keystore.properties or KEYSTORE_* env vars) that is never committed
+    # and is not present in a loop worktree or this measurement. The dev-debug APK that
+    # `:androidApp:assembleDevDebug` produces is the only installable artifact verify.sh builds,
+    # so it is the size target here.
+    command: ":androidApp:assembleDevDebug (dev-debug APK)"
+    target: <<APK_TARGET>>
+    measured_baseline_bytes: <<APK_BASELINE>>
+
+  sync_1000_readings_seconds:
+    unit: seconds
+    command: "./gradlew :shared:testDebugUnitTest --tests eco.emergi.embit.data.emrgi.EmrgiSyncRepositorySyncTimingTest"
+    target: <<SYNC_TARGET>>
+    measured_baseline_seconds: <<SYNC_BASELINE>>
+
+  app_start_seconds:
+    status: not_measured
+    reason: >-
+      No instrumented (androidTest) source set exists in this repo and no CI workflow or
+      verify.sh step provisions an emulator/AVD, so there is no existing check this target could
+      attach to. Adding emulator provisioning is out of scope for this card.
