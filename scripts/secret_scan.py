@@ -66,7 +66,7 @@ KEY_BODY = re.compile(r"[A-Za-z0-9+/=]{40,}")
 
 def _is_secret_value(v: str, quoted: bool = False) -> bool:
     v = v.strip().rstrip(".")
-    if len(v) < MIN_LEN or PLACEHOLDER.match(v):
+    if len(v) < MIN_LEN or PLACEHOLDER.match(v) or CODE_REF.match(v):
         return False
     # A code reference (config.apiKey, props.getProperty("x")) is only ever an
     # UNQUOTED expression; a quoted value shaped like one ("release2026.signing")
